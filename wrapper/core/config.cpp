@@ -89,6 +89,104 @@ void SetBool(const std::string& key, const std::string& lit, bool* field, std::v
     else w->push_back("'" + key + "' should be true or false, got '" + lit + "'; using " + (*field ? "true" : "false"));
 }
 
+bool ReadInt(const std::string& key, const std::string& lit, long lo, long hi, int* field, std::vector<std::string>* w,
+             const char* unit) {
+    char* end = nullptr;
+    long v = std::strtol(lit.c_str(), &end, 10);
+    if (lit.empty() || (end && *end) || v < lo || v > hi) {
+        w->push_back("'" + key + "' should be a whole number from " + std::to_string(lo) + " to " + std::to_string(hi) +
+                     unit + ", got '" + lit + "'; using " + std::to_string(*field));
+        return false;
+    }
+    *field = static_cast<int>(v);
+    return true;
+}
+
+// Parses one JSON object starting at text[start] == '{'. `rules` selects which
+// keys are read: false = top level, true = the "rules" object.
+void ParseObject(const std::string& text, size_t start, bool rules, Config* out, std::vector<std::string>* w) {
+    Scanner sc(text);
+    sc.i = start + 1;
+    const std::string where = rules ? "gpuwrap.json rules" : "gpuwrap.json";
+    while (true) {
+        sc.SkipWs();
+        if (sc.i >= text.size()) {
+            w->push_back(where + " ends early (missing '}'); settings read so far are used");
+            return;
+        }
+        if (text[sc.i] == '}') return;
+        if (text[sc.i] == ',') { ++sc.i; continue; }
+        if (text[sc.i] != '"') {
+            w->push_back(where + " has unexpected text at byte " + std::to_string(sc.i) + "; settings read so far are used");
+            return;
+        }
+        std::string key;
+        if (!sc.ReadString(&key)) {
+            w->push_back(where + " has an unterminated string; settings read so far are used");
+            return;
+        }
+        sc.SkipWs();
+        if (sc.i >= text.size() || text[sc.i] != ':') {
+            w->push_back(where + ": no ':' after '" + key + "'; settings read so far are used");
+            return;
+        }
+        ++sc.i;
+        sc.SkipWs();
+        if (sc.i >= text.size()) {
+            w->push_back(where + ": no value for '" + key + "'");
+            return;
+        }
+
+        const size_t valueStart = sc.i;
+        const char first = text[sc.i];
+        const std::string lit = first == '"' || first == '{' || first == '[' ? text.substr(valueStart, 1) + "..." : sc.PeekLiteral();
+        if (!rules) {
+            if (key == "log" || key == "breadcrumbs" || key == "dred" || key == "watchDeviceRemoved") {
+                bool* field = key == "log" ? &out->log
+                            : key == "breadcrumbs" ? &out->breadcrumbs
+                            : key == "dred" ? &out->dred : &out->watchDeviceRemoved;
+                SetBool(key, lit, field, w);
+            } else if (key == "level") {
+                ReadInt(key, lit, 1, 16, &out->level, w, "");
+            } else if (key == "profile") {
+                if (first != '"') {
+                    w->push_back("'profile' should be text; ignored");
+                } else {
+                    size_t save = sc.i;
+                    std::string v;
+                    if (sc.ReadString(&v)) {
+                        if (v.size() >= sizeof(out->profile)) {
+                            w->push_back("'profile' is longer than " + std::to_string(sizeof(out->profile) - 1) +
+                                         " characters; shortened");
+                            v.resize(sizeof(out->profile) - 1);
+                        }
+                        std::memcpy(out->profile, v.c_str(), v.size() + 1);
+                    }
+                    sc.i = save;
+                }
+            } else if (key == "rules") {
+                if (first != '{') w->push_back("'rules' should be an object; no rules applied");
+                else ParseObject(text, valueStart, true, out, w);
+            }
+            // Other keys (writtenBy, game, ...) are fine to ignore.
+        } else {
+            if (key == "frameCap") {
+                ReadInt(key, lit, 0, 1000, &out->frameCap, w, " (0 = no cap)");
+            } else if (key == "maxFrameLatency") {
+                ReadInt(key, lit, 0, 16, &out->maxFrameLatency, w, " (0 = the game's choice)");
+            } else if (key == "presentFixes") {
+                SetBool(key, lit, &out->presentFixes, w);
+            }
+            // Rules from later phases (featureMasking, splitUploads, ...) are ignored until implemented.
+        }
+        sc.i = valueStart;
+        if (!sc.SkipValue()) {
+            w->push_back(where + ": value of '" + key + "' is malformed; settings read so far are used");
+            return;
+        }
+    }
+}
+
 }  // namespace
 
 void ParseConfig(const std::string& text, Config* out, std::vector<std::string>* w) {
@@ -102,75 +200,7 @@ void ParseConfig(const std::string& text, Config* out, std::vector<std::string>*
         w->push_back("gpuwrap.json does not start with '{'; using defaults");
         return;
     }
-    ++sc.i;
-    while (true) {
-        sc.SkipWs();
-        if (sc.i >= text.size()) {
-            w->push_back("gpuwrap.json ends early (missing '}'); settings read so far are used");
-            return;
-        }
-        if (text[sc.i] == '}') return;
-        if (text[sc.i] == ',') { ++sc.i; continue; }
-        if (text[sc.i] != '"') {
-            w->push_back("gpuwrap.json has unexpected text at byte " + std::to_string(sc.i) +
-                         "; settings read so far are used");
-            return;
-        }
-        std::string key;
-        if (!sc.ReadString(&key)) {
-            w->push_back("gpuwrap.json has an unterminated string; settings read so far are used");
-            return;
-        }
-        sc.SkipWs();
-        if (sc.i >= text.size() || text[sc.i] != ':') {
-            w->push_back("gpuwrap.json: no ':' after '" + key + "'; settings read so far are used");
-            return;
-        }
-        ++sc.i;
-        sc.SkipWs();
-        if (sc.i >= text.size()) {
-            w->push_back("gpuwrap.json: no value for '" + key + "'");
-            return;
-        }
-
-        const size_t valueStart = sc.i;
-        const char first = text[sc.i];
-        if (key == "log" || key == "breadcrumbs" || key == "dred" || key == "watchDeviceRemoved") {
-            bool* field = key == "log" ? &out->log
-                        : key == "breadcrumbs" ? &out->breadcrumbs
-                        : key == "dred" ? &out->dred : &out->watchDeviceRemoved;
-            SetBool(key, first == '"' || first == '{' || first == '[' ? text.substr(valueStart, 1) + "..." : sc.PeekLiteral(), field, w);
-        } else if (key == "level") {
-            std::string lit = sc.PeekLiteral();
-            char* end = nullptr;
-            long v = std::strtol(lit.c_str(), &end, 10);
-            if (lit.empty() || (end && *end) || v < 1 || v > 16)
-                w->push_back("'level' should be a whole number from 1 to 16, got '" + lit + "'; using " + std::to_string(out->level));
-            else
-                out->level = static_cast<int>(v);
-        } else if (key == "profile") {
-            if (first != '"') {
-                w->push_back("'profile' should be text; ignored");
-            } else {
-                size_t save = sc.i;
-                std::string v;
-                if (sc.ReadString(&v)) {
-                    if (v.size() >= sizeof(out->profile)) {
-                        w->push_back("'profile' is longer than " + std::to_string(sizeof(out->profile) - 1) + " characters; shortened");
-                        v.resize(sizeof(out->profile) - 1);
-                    }
-                    std::memcpy(out->profile, v.c_str(), v.size() + 1);
-                }
-                sc.i = save;
-            }
-        }
-        // Other keys (writtenBy, game, rules, ...) are fine to ignore.
-        sc.i = valueStart;
-        if (!sc.SkipValue()) {
-            w->push_back("gpuwrap.json: value of '" + key + "' is malformed; settings read so far are used");
-            return;
-        }
-    }
+    ParseObject(text, sc.i, false, out, w);
 }
 
 }  // namespace gw

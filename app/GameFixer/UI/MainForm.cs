@@ -67,6 +67,10 @@ public sealed class MainForm : Form
         _reportButton = MakeButton("Save a report", OnReport);
         _undoButton = MakeButton("Undo everything", OnUndo);
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        // GPU timeout keys are no longer offered: longer timeouts lengthen freezes
+        // without preventing them. The button only appears to put back values an
+        // earlier version changed (see SystemTweaks).
+        _gpuButton.Text = "Put GPU timeout back to normal";
         buttons.Controls.AddRange(new Control[] { _gpuButton, _reportButton, _undoButton });
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1 };
@@ -144,11 +148,12 @@ public sealed class MainForm : Form
     private void OnGpuFix(object? sender, EventArgs e)
     {
         var ok = MessageBox.Show(this,
-            "This gives the graphics chip more time before Windows resets it, which stops some games from crashing. " +
+            "An earlier version of Game Fixer gave the graphics chip more time before Windows resets it. " +
+            "That makes freezes last longer, so this puts the normal setting back. " +
             "Windows will ask for permission, and the PC needs a restart afterwards.\n\nContinue?",
             "Game Fixer", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
         if (ok != DialogResult.OK) return;
-        var code = WindowsSystem.RunElevated("--apply-system");
+        var code = WindowsSystem.RunElevated("--undo-system");
         var text = code switch
         {
             0 => "Done. Restart the PC when you're ready.",
@@ -254,7 +259,7 @@ public sealed class MainForm : Form
         foreach (var g in _service.Games.Where(g => g.ExePath != null)) _list.Controls.Add(MakeRow(g));
         _list.ResumeLayout();
 
-        _gpuButton.Visible = !_tweaks.IsApplied();
+        _gpuButton.Visible = _tweaks.IsApplied();
         var crashed = _service.Games.Count(g => _service.State.For(g.AppId).Unsupported);
         _status.Text = crashed > 0
             ? $"{crashed} game(s) still crash after every fix. Press \"Save a report\"."

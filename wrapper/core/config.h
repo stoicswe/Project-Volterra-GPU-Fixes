@@ -1,6 +1,7 @@
 // gpuwrap.json reader. Portable C++ (no Windows headers) so it is unit-tested
-// on every platform. Only top-level keys are read; nested sections such as
-// "rules" belong to later phases and are skipped, even if they reuse a name.
+// on every platform. Top-level keys hold diagnostics settings; the "rules"
+// object holds the compatibility rules (phase 2). Each section only reads its
+// own keys, so a rule can't change a diagnostics setting by reusing a name.
 #pragma once
 
 #include <string>
@@ -15,6 +16,12 @@ struct Config {
     bool watchDeviceRemoved = true;  // log GetDeviceRemovedReason + DRED on removal
     int  level = 1;                  // escalation level chosen by Game Fixer (1-4)
     char profile[64] = "default";    // profile name, for the log only
+
+    // "rules": general compatibility fixes, applied by failure class rather
+    // than per game. All off by default: without rules the wrapper only observes.
+    int  frameCap = 0;               // max frames per second, 0 = no cap (1-1000)
+    int  maxFrameLatency = 0;        // max frames queued on the GPU, 0 = game's choice (1-16)
+    bool presentFixes = false;       // a crash inside Present drops the frame instead of the game
 };
 
 // Largest gpuwrap.json we read. Bigger files are read up to this size and a warning is added.

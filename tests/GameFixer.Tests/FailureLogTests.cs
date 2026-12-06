@@ -56,7 +56,7 @@ public class FailureLogTests
             "12:05:00 DRED: last ops on queue 0: Draw, Draw, Dispatch\n");
         var d = c.Check(c.Run(Code(0xC0000005)))!;
         Assert.Equal(FailureKind.GpuHung, d.Kind);
-        Assert.Contains("GPU timeout fix", d.WhatToTry);
+        Assert.Contains("limits the frame rate", d.WhatToTry);
         Assert.Contains(d.Evidence, e => e.Source == "wrapper/d3d12.log" && e.Line.Contains("DEVICE REMOVED"));
         Assert.Contains(d.Evidence, e => e.Line.StartsWith("12:05:00 DRED") || e.Line.Contains("DRED:"));
         Assert.Equal(FailureKind.GpuHung, c.Service.State.For(TestEnv.Peak).LastFailure!.Kind);

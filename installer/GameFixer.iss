@@ -51,9 +51,11 @@ Name: "{autodesktop}\Game Fixer"; Filename: "{app}\GameFixer.exe"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: string; \
   ValueName: "GameFixerFirstRun"; ValueData: """{app}\GameFixer.exe"""; Flags: uninsdeletevalue
 
-[Run]
-; Restore point + GPU timeout keys (TdrDelay=8, TdrDdiDelay=15). Recorded so uninstall can reverse them.
-Filename: "{app}\GameFixer.exe"; Parameters: "--apply-system"; StatusMsg: "Applying GPU timeout settings (this can take a minute)..."; Flags: runhidden waituntilterminated
+; The GPU timeout keys (TdrDelay/TdrDdiDelay) are left at Windows' defaults.
+; Raising them makes a GPU hang freeze the PC for longer without preventing it
+; (failing-games research, Dec 2026); the wrapper's frame pacing rules avoid
+; the long GPU batches that cause hangs instead. Uninstall still restores the
+; keys if an earlier version of Game Fixer changed them.
 
 [UninstallRun]
 ; Remove per-game changes, then put the registry keys back.

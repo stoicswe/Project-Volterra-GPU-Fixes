@@ -5,6 +5,7 @@
 #include <dxgi1_6.h>
 
 #include "../common/gw.h"
+#include "../common/present_hooks.h"
 #include "exports.h"
 
 const char* gw::ModuleTag() { return "dxgi"; }
@@ -61,6 +62,7 @@ void AfterFactory(HRESULT hr, const char* fn, void** out) {
             }
         }))
         gw::Log("adapter logging skipped; the game is unaffected");
+    gw::HookFactory(static_cast<IUnknown*>(created));  // phase-2 present rules (if on)
 }
 
 }  // namespace

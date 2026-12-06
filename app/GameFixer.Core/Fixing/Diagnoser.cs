@@ -125,7 +125,7 @@ public static class Diagnoser
         if (removal.Contains("887A0006", StringComparison.OrdinalIgnoreCase) || removal.Contains("DEVICE_HUNG") || code == 0x887A0006)
             return Make(FailureKind.GpuHung, $"{name}: the graphics chip stopped responding",
                 "The graphics chip took too long on one piece of work, so Windows reset it and the game lost its picture.",
-                "Turn on the GPU timeout fix in Game Fixer if it is off, lower the graphics settings, and cap the frame rate (for example to 30 or 60).",
+                "Game Fixer limits the frame rate and the work queued on the graphics chip to stop this. Lower graphics settings also help.",
                 removed);
         Find(l => l.Contains("DRED: GPU page fault"), out var pageFault);
         if (pageFault != null || removal.Contains("887A0007", StringComparison.OrdinalIgnoreCase) || removal.Contains("DEVICE_RESET"))

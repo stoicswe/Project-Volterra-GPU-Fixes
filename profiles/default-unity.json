@@ -9,15 +9,32 @@
       "label": "Use DirectX 11",
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
-      "wrapper": { "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true }
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "maxFrameLatency": 1,
+          "presentFixes": true
+        }
+      }
     },
     {
       "label": "Add safe driver workarounds and a 60 FPS cap",
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60 }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "maxFrameLatency": 1
+        }
       }
     },
     {
@@ -25,9 +42,18 @@
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
-                   "splitUploads": true, "memoryBudgetPercent": 70 }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1
+        }
       }
     },
     {
@@ -35,9 +61,19 @@
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
-                   "splitUploads": true, "memoryBudgetPercent": 70, "d3d11On12": true }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "d3d11On12": true,
+          "maxFrameLatency": 1
+        }
       }
     }
   ]

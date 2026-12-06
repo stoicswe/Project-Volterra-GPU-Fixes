@@ -82,7 +82,7 @@ Every change is written to a journal before Game Fixer moves on, so undo works e
 |---|---|---|
 | Wrapper DLLs + `gpuwrap.json` | Next to the game's exe | Deleted, only if they are still ours (checked by version info / marker) |
 | Steam launch options | `Steam\userdata\*\config\localconfig.vdf` (Steam closed and reopened around the edit) | Previous value restored, unless the user changed it since |
-| GPU timeout keys `TdrDelay=8`, `TdrDdiDelay=15` | `HKLM\System\CurrentControlSet\Control\GraphicsDrivers` (installer, after a restore point) | Original values restored by uninstall or "Undo everything" |
+| GPU timeout keys | Not changed any more. Raising `TdrDelay` lengthens freezes without preventing them, so the wrapper's frame pacing rules are used instead. Earlier versions set `TdrDelay=8`, `TdrDdiDelay=15`. | Uninstall, "Undo everything" or "Put GPU timeout back to normal" restore the original values |
 | Crash watcher at login | `HKCU\...\Run\GameFixerWatcher` | Removed |
 
 Journals: `%LOCALAPPDATA%\GameFixer\changes.json` (per user) and `%ProgramData%\GameFixer\system-changes.json` (registry).

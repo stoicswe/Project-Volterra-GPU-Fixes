@@ -19,7 +19,7 @@ enable_testing()
 # Portable logic shared by the proxies and unit-tested everywhere.
 add_library(gw_core STATIC
   wrapper/core/config.cpp wrapper/core/policy.cpp
-  wrapper/core/dred_format.cpp wrapper/core/crumbs.cpp)
+  wrapper/core/dred_format.cpp wrapper/core/crumbs.cpp wrapper/core/pacing.cpp)
 target_include_directories(gw_core PUBLIC wrapper)
 
 find_package(Threads REQUIRED)
@@ -41,7 +41,8 @@ target_compile_definitions(gw_core PRIVATE _CRT_SECURE_NO_WARNINGS)  # strncpy i
 set(GW_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated" CACHE PATH
     "Output of tools/gen_exports.py (full export tables with forwarders)")
 
-add_library(gw_common STATIC wrapper/common/gw.cpp wrapper/common/gw.h)
+add_library(gw_common STATIC wrapper/common/gw.cpp wrapper/common/gw.h
+  wrapper/common/present_hooks.cpp wrapper/common/present_hooks.h)
 target_link_libraries(gw_common PUBLIC gw_core)
 target_compile_definitions(gw_common PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(gw_common PUBLIC /W4 /permissive- /EHsc /GS)

@@ -148,6 +148,54 @@ void UseDevice(ID3D12Device* dev) {
     if (q) q->Release();
 }
 
+// A D3D12 swap chain on WARP, created through the proxy's factory (so the
+// phase-2 present rules apply when gpuwrap.json turns them on).
+struct SwapSetup {
+    IDXGIFactory2* factory = nullptr;
+    ID3D12Device* device = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    IDXGISwapChain1* swapChain = nullptr;
+    HWND window = nullptr;
+
+    bool Create(Proxies& p) {
+        device = CreateD3D12(p);
+        if (!device) return false;
+        D3D12_COMMAND_QUEUE_DESC qd = {};
+        EXPECT(SUCCEEDED(device->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&queue))),
+               "CreateCommandQueue");
+        auto create = p.Get<PFN_CreateFactory2>(p.dxgi, "CreateDXGIFactory2");
+        HRESULT hr = create ? create(0, __uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory)) : E_FAIL;
+        EXPECT(SUCCEEDED(hr) && factory, "CreateDXGIFactory2: 0x%08lX", hr);
+        window = CreateWindowExW(0, L"STATIC", L"volterra smoke", WS_OVERLAPPEDWINDOW, 0, 0, 160, 120, nullptr, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+        EXPECT(window != nullptr, "CreateWindowExW failed (%lu)", GetLastError());
+        if (!queue || !factory || !window) return false;
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        DXGI_SWAP_CHAIN_DESC1 d = {};
+        d.Width = 64;
+        d.Height = 64;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.BufferCount = 2;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        hr = factory->CreateSwapChainForHwnd(queue, window, &d, nullptr, nullptr, &swapChain);
+        EXPECT(SUCCEEDED(hr) && swapChain, "CreateSwapChainForHwnd: 0x%08lX", hr);
+        return swapChain != nullptr;
+    }
+
+    ~SwapSetup() {
+        if (swapChain) swapChain->Release();
+        if (factory) factory->Release();
+        if (queue) queue->Release();
+        if (device) device->Release();
+        if (window) DestroyWindow(window);
+    }
+};
+
+// DXGI_STATUS_OCCLUDED and friends are success codes; a CI desktop may report them.
+bool PresentOk(HRESULT hr) { return SUCCEEDED(hr); }
+
 // ------------------------------------------------------------------ scenarios --
 struct Scenario {
     const char* config;  // gpuwrap.json contents, nullptr = no file
@@ -276,6 +324,54 @@ std::map<std::string, Scenario> Scenarios() {
             EXPECT(lower.find(L"\\system32\\") != std::wstring::npos, "%s!%s resolved into %ls, expected System32",
                    c.dll, c.name, path);
         }
+    }};
+
+    // Phase-2 rules. frameCap must space frames; maxFrameLatency adds a
+    // frame-latency object, which ResizeBuffers must keep or it fails.
+    s["frame_cap_paces_present"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"frameCap": 20, "maxFrameLatency": 1, "presentFixes": true}})",
+        [](Proxies& p, const std::wstring&) {
+            SwapSetup sw;
+            if (!sw.Create(p)) return;
+            HRESULT hr = sw.swapChain->Present(0, 0);
+            EXPECT(PresentOk(hr), "first Present 0x%08lX", hr);
+            LARGE_INTEGER f, a, b;
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&a);
+            for (int i = 0; i < 20; ++i) {
+                hr = sw.swapChain->Present(0, 0);
+                EXPECT(PresentOk(hr), "Present %d: 0x%08lX", i, hr);
+            }
+            QueryPerformanceCounter(&b);
+            const double secs = double(b.QuadPart - a.QuadPart) / double(f.QuadPart);
+            // 20 frames at 20 FPS = 1 s. WARP at 64x64 is far faster than that unpaced.
+            EXPECT(secs >= 0.9 && secs < 4.0, "20 frames took %.2f s at a 20 FPS cap", secs);
+            hr = sw.swapChain->ResizeBuffers(0, 96, 96, DXGI_FORMAT_UNKNOWN, 0);
+            EXPECT(SUCCEEDED(hr), "ResizeBuffers after adding the frame-latency flag: 0x%08lX", hr);
+            EXPECT(LogHas(L"dxgi", "present rules: frameCap=20 maxFrameLatency=1 presentFixes=1"), "rules not logged");
+            EXPECT(LogHas(L"dxgi", "+frame-latency object"), "frame-latency object not added");
+            EXPECT(LogHas(L"dxgi", "hooked IDXGISwapChain"), "swap chain not hooked");
+        }};
+
+    s["present_fault_drops_frame_then_reports_removal"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"presentFixes": true}})",
+        [](Proxies& p, const std::wstring&) {
+            SwapSetup sw;
+            if (!sw.Create(p)) return;
+            HRESULT a = sw.swapChain->Present(0, 0), b = sw.swapChain->Present(0, 0), c = sw.swapChain->Present(0, 0);
+            EXPECT(a == S_OK && b == S_OK, "faulting Presents should drop the frame (S_OK), got 0x%08lX 0x%08lX", a, b);
+            EXPECT(c == static_cast<HRESULT>(0x887A0005), "third fault in a row should report DEVICE_REMOVED, got 0x%08lX", c);
+            EXPECT(LogHas(L"dxgi", "dropped this frame and kept the game running"), "dropped frame not logged");
+            EXPECT(ReadAll(LogDir() + L"wrapper-caught.marker").find("IDXGISwapChain::Present") != std::string::npos,
+                   "no caught marker");
+        },
+        "IDXGISwapChain::Present"};
+
+    s["rules_off_leaves_present_alone"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        SwapSetup sw;
+        if (!sw.Create(p)) return;
+        for (int i = 0; i < 3; ++i) EXPECT(PresentOk(sw.swapChain->Present(0, 0)), "Present");
+        EXPECT(!LogHas(L"dxgi", "hooked"), "something was hooked although no rule is on");
     }};
 
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {

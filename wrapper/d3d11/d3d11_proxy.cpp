@@ -6,6 +6,7 @@
 #include <d3d11_4.h>
 
 #include "../common/gw.h"
+#include "../common/present_hooks.h"
 #include "exports.h"
 
 const char* gw::ModuleTag() { return "d3d11"; }
@@ -67,6 +68,7 @@ void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, I
     gw::Log("%s(driverType=%d, flags=0x%X) -> 0x%08lX %s, FL=0x%X", fn, type, flags, hr,
             gw::HrName(static_cast<uint32_t>(hr)), fl);
     gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, fl, fn);
+    if (SUCCEEDED(hr) && device && *device) gw::ApplyToD3D11Device(*device);  // phase-2 present rules (if on)
     if (FAILED(hr) || !device || !*device || !gw::GetConfig().watchDeviceRemoved) return;
     ID3D11Device* d = *device;
     if (!gw::Guard("device-removed watch", [&] { WatchForRemoval(d); }))
@@ -117,6 +119,7 @@ HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
         },
         {reinterpret_cast<void**>(swapChain), reinterpret_cast<void**>(device), reinterpret_cast<void**>(context)});
     AfterDevice(hr, "D3D11CreateDeviceAndSwapChain", type, flags, device, gotLevel);
+    if (SUCCEEDED(hr) && swapChain && *swapChain) gw::HookSwapChain(*swapChain);
     return hr;
 }
 

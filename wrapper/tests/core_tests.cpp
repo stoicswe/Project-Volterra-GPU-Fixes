@@ -11,6 +11,7 @@
 #include "../core/config.h"
 #include "../core/crumbs.h"
 #include "../core/dred_format.h"
+#include "../core/pacing.h"
 #include "../core/policy.h"
 #include "mini_test.h"
 
@@ -353,6 +354,123 @@ TEST(crumbs_concurrent_writers_lose_nothing) {
     std::set<uint64_t> seen;
     for (uint64_t i = 0; i < CrumbCount(h); ++i) seen.insert(CrumbAt(h, i)->a);
     CHECK_EQ(seen.size(), size_t(threads * each));
+}
+
+// ======================================================================== rules
+
+TEST(rules_off_by_default) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"level": 2})", &c, &w);
+    CHECK_EQ(c.frameCap, 0);
+    CHECK_EQ(c.maxFrameLatency, 0);
+    CHECK(!c.presentFixes);
+}
+
+TEST(rules_are_read_from_the_rules_object) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"frameCap": 60, "maxFrameLatency": 2, "presentFixes": true, "featureMasking": true}})", &c, &w);
+    CHECK_EQ(c.frameCap, 60);
+    CHECK_EQ(c.maxFrameLatency, 2);
+    CHECK(c.presentFixes);
+    CHECK(w.empty());
+}
+
+TEST(rules_at_top_level_are_ignored) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"frameCap": 30, "presentFixes": true})", &c, &w);
+    CHECK_EQ(c.frameCap, 0);
+    CHECK(!c.presentFixes);
+}
+
+TEST(rules_bad_values_keep_defaults_and_warn) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"frameCap": -5, "maxFrameLatency": 99, "presentFixes": "yes"}, "level": 3})", &c, &w);
+    CHECK_EQ(c.frameCap, 0);
+    CHECK_EQ(c.maxFrameLatency, 0);
+    CHECK(!c.presentFixes);
+    CHECK_EQ(c.level, 3);  // parsing continued after the rules object
+    CHECK(AnyContains(w, "'frameCap' should be a whole number from 0 to 1000"));
+    CHECK(AnyContains(w, "'maxFrameLatency'"));
+    CHECK(AnyContains(w, "'presentFixes' should be true or false"));
+}
+
+TEST(rules_not_an_object_is_reported) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": [1, 2], "level": 2})", &c, &w);
+    CHECK(AnyContains(w, "'rules' should be an object"));
+    CHECK_EQ(c.level, 2);
+}
+
+TEST(rules_truncated_object_keeps_what_was_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"frameCap": 45, "maxFrame)", &c, &w);
+    CHECK_EQ(c.frameCap, 45);
+    CHECK(!w.empty());
+}
+
+// ====================================================================== pacing
+
+TEST(pacer_off_never_waits) {
+    FramePacer p;
+    p.SetCap(0, 1000);
+    for (int i = 0; i < 10; ++i) CHECK_EQ(p.Delay(i), 0);
+}
+
+TEST(pacer_spaces_fast_frames) {
+    FramePacer p;
+    p.SetCap(50, 1000);  // 20 ticks per frame
+    CHECK_EQ(p.Delay(0), 0);   // first frame goes out
+    CHECK_EQ(p.Delay(5), 15);  // next one waits until t=20
+    CHECK_EQ(p.Delay(20), 20); // game rendered instantly again: wait until t=40
+}
+
+TEST(pacer_slow_frames_never_wait) {
+    FramePacer p;
+    p.SetCap(50, 1000);
+    p.Delay(0);
+    CHECK_EQ(p.Delay(25), 0);  // a bit late: no wait, rhythm kept (next at 40)
+    CHECK_EQ(p.Delay(30), 10);
+}
+
+TEST(pacer_restarts_after_a_stall) {
+    FramePacer p;
+    p.SetCap(50, 1000);
+    p.Delay(0);
+    CHECK_EQ(p.Delay(5000), 0);    // loading screen
+    CHECK_EQ(p.Delay(5001), 19);   // schedule restarted from 5000, not a burst to catch up
+}
+
+TEST(pacer_average_rate_matches_cap) {
+    FramePacer p;
+    p.SetCap(60, 600000);  // 10000 ticks per frame
+    int64_t t = 0;
+    for (int i = 0; i < 600; ++i) t += p.Delay(t) + 1234;  // the game takes 1234 ticks per frame
+    // 600 frames at 60 fps = 10 s = 6,000,000 ticks, within one frame.
+    CHECK(t >= 5990000 && t <= 6010000);
+}
+
+TEST(present_faults_drop_frames_then_report_removal) {
+    PresentFaults f;
+    CHECK_EQ(f.OnFault(), kS_OK);
+    CHECK_EQ(f.OnFault(), kS_OK);
+    CHECK_EQ(f.OnFault(), kDXGI_ERROR_DEVICE_REMOVED);
+    CHECK_EQ(f.Total(), 3);
+}
+
+TEST(present_faults_reset_after_a_good_frame) {
+    PresentFaults f;
+    f.OnFault();
+    f.OnFault();
+    f.OnSuccess();
+    CHECK_EQ(f.OnFault(), kS_OK);
+    CHECK_EQ(f.Consecutive(), 1);
+    CHECK_EQ(f.Total(), 3);
 }
 
 int main(int argc, char** argv) { return mini::RunAll(argc > 1 ? argv[1] : nullptr); }

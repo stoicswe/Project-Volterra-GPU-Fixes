@@ -1,7 +1,9 @@
 {
   "schema": 1,
   "name": "PEAK",
-  "steamAppIds": [3527290],
+  "steamAppIds": [
+    3527290
+  ],
   "engine": "unity",
   "notes": "Unity 6, DX12 by default. Confirmed Qualcomm crash: D3D12 copy-queue texture upload (Unity UUM-115028). D3D11 avoids Qualcomm's D3D12 driver entirely.",
   "levels": [
@@ -9,15 +11,32 @@
       "label": "Use DirectX 11 and turn off GPU culling",
       "launchOptions": "-force-d3d11 -gpuCulling false",
       "installWrapper": true,
-      "wrapper": { "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true }
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "maxFrameLatency": 1,
+          "presentFixes": true
+        }
+      }
     },
     {
       "label": "Add safe driver workarounds and a 60 FPS cap",
       "launchOptions": "-force-d3d11 -gpuCulling false",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60 }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "maxFrameLatency": 1
+        }
       }
     },
     {
@@ -25,9 +44,18 @@
       "launchOptions": "-force-d3d11 -gpuCulling false",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
-                   "splitUploads": true, "memoryBudgetPercent": 70 }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1
+        }
       }
     },
     {
@@ -35,9 +63,19 @@
       "launchOptions": "-force-d3d11 -gpuCulling false",
       "installWrapper": true,
       "wrapper": {
-        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
-        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
-                   "splitUploads": true, "memoryBudgetPercent": 70, "d3d11On12": true }
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "d3d11On12": true,
+          "maxFrameLatency": 1
+        }
       }
     }
   ]
