@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "name": "PEAK",
+  "steamAppIds": [3527290],
+  "engine": "unity",
+  "notes": "Unity 6, DX12 by default. Confirmed Qualcomm crash: D3D12 copy-queue texture upload (Unity UUM-115028). D3D11 avoids Qualcomm's D3D12 driver entirely.",
+  "levels": [
+    {
+      "label": "Use DirectX 11 and turn off GPU culling",
+      "launchOptions": "-force-d3d11 -gpuCulling false",
+      "installWrapper": true,
+      "wrapper": { "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true }
+    },
+    {
+      "label": "Add safe driver workarounds and a 60 FPS cap",
+      "launchOptions": "-force-d3d11 -gpuCulling false",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
+        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60 }
+      }
+    },
+    {
+      "label": "Also split large uploads and limit video memory",
+      "launchOptions": "-force-d3d11 -gpuCulling false",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
+        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
+                   "splitUploads": true, "memoryBudgetPercent": 70 }
+      }
+    },
+    {
+      "label": "Run DirectX 11 through Microsoft's D3D11On12 layer",
+      "launchOptions": "-force-d3d11 -gpuCulling false",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true, "breadcrumbs": true, "dred": true, "watchDeviceRemoved": true,
+        "rules": { "featureMasking": true, "presentFixes": true, "frameCap": 60,
+                   "splitUploads": true, "memoryBudgetPercent": 70, "d3d11On12": true }
+      }
+    }
+  ]
+}

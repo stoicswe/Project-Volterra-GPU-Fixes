@@ -1,0 +1,28 @@
+// Version resource. Game Fixer checks ProductName to tell our proxy DLLs
+// apart from other mods (ReShade, DXVK, ...) that use the same file names.
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Project Volterra GPU Fixes"
+      VALUE "FileDescription", "Volterra GPU Wrapper proxy DLL"
+      VALUE "FileVersion", "0.1.0.0"
+      VALUE "InternalName", GW_MODULE_FILE
+      VALUE "OriginalFilename", GW_MODULE_FILE
+      VALUE "ProductName", "Volterra GPU Wrapper"
+      VALUE "ProductVersion", "0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

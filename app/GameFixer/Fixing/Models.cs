@@ -1,0 +1,103 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace GameFixer.Fixing;
+
+/// <summary>A per-game profile from the profiles folder (see profiles/*.json).</summary>
+public sealed class Profile
+{
+    public int Schema { get; set; } = 1;
+    public string Name { get; set; } = "";
+    public List<int> SteamAppIds { get; set; } = new();
+    public string Engine { get; set; } = "other";
+    public string Notes { get; set; } = "";
+    public List<ProfileLevel> Levels { get; set; } = new();
+
+    [JsonIgnore] public string FileName { get; set; } = "";
+    public int MaxLevel => Levels.Count;
+    public ProfileLevel Level(int level) => Levels[Math.Clamp(level, 1, Levels.Count) - 1];
+}
+
+public sealed class ProfileLevel
+{
+    public string Label { get; set; } = "";
+    public string LaunchOptions { get; set; } = "";
+    public bool InstallWrapper { get; set; } = true;
+    /// <summary>Written as gpuwrap.json next to the game exe (plus profile/level keys).</summary>
+    public JsonObject? Wrapper { get; set; }
+}
+
+/// <summary>A game Game Fixer found on this PC.</summary>
+public sealed class GameInfo
+{
+    public required int AppId { get; init; }
+    public required string Name { get; init; }
+    public required string InstallDir { get; init; }
+    public string? ExePath { get; set; }
+    public bool IsUnity { get; set; }
+    public bool IsX64 { get; set; }
+    public string? AntiCheat { get; set; }
+    /// <summary>Another mod's dxgi/d3d11/d3d12.dll is already in the game folder.</summary>
+    public string? ForeignProxy { get; set; }
+    public string? UnityCompany { get; set; }
+    public string? UnityProduct { get; set; }
+}
+
+/// <summary>What Game Fixer remembers per game (state.json).</summary>
+public sealed class GameState
+{
+    public bool Enabled { get; set; }
+    public int Level { get; set; } = 1;
+    /// <summary>The user flipped the switch themselves; don't auto-enable again.</summary>
+    public bool UserChoseSetting { get; set; }
+    public bool Unsupported { get; set; }
+    public DateTime? LastCrashUtc { get; set; }
+    public string? LastCrashReason { get; set; }
+    public int CrashesAtCurrentLevel { get; set; }
+}
+
+public sealed class AppState
+{
+    public Dictionary<int, GameState> Games { get; set; } = new();
+    public bool AutoEscalate { get; set; } = true;
+    /// <summary>Switch on games that have their own profile the first time they are seen.
+    /// Turned off by "Undo everything" so undone games stay undone.</summary>
+    public bool AutoEnableKnownGames { get; set; } = true;
+
+    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    public static AppState Load()
+    {
+        try
+        {
+            if (File.Exists(AppPaths.StateFile))
+                return JsonSerializer.Deserialize<AppState>(File.ReadAllText(AppPaths.StateFile), Options) ?? new();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            AppLog.Write($"state.json unreadable, starting fresh: {ex.Message}");
+        }
+        return new AppState();
+    }
+
+    public void Save() => AtomicFile.WriteAllText(AppPaths.StateFile, JsonSerializer.Serialize(this, Options));
+
+    public GameState For(int appId)
+    {
+        if (!Games.TryGetValue(appId, out var s)) Games[appId] = s = new GameState();
+        return s;
+    }
+}
+
+public static class AtomicFile
+{
+    /// <summary>Write to a temp file then swap it in, so a crash mid-write never
+    /// leaves a half-written state or journal file.</summary>
+    public static void WriteAllText(string path, string text)
+    {
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, text);
+        File.Move(tmp, path, overwrite: true);
+    }
+}

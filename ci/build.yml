@@ -1,0 +1,102 @@
+# Builds the ARM64EC proxy DLLs, the ARM64 Game Fixer app and the installer on a
+# GitHub-hosted Windows on Arm runner. Every run uploads the installer as a
+# workflow artifact; pushing a tag like v0.1.0 also attaches it to a GitHub release.
+#
+# windows-11-arm is free for public repositories; private repositories are
+# billed per minute. Since late September 2026 this label runs the
+# Visual Studio 2026 image (windows-11-vs2026-arm).
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart("v") }
+          else { $v = "0.1.0-dev.${{ github.run_number }}" }
+          "value=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: arm64
+
+      # Reads the runner's own System32 dxgi/d3d11/d3d12.dll so the proxies
+      # export everything the real DLLs do.
+      - name: Generate export tables
+        run: python tools/gen_exports.py --out-dir build/generated
+
+      - name: Configure (ARM64EC)
+        run: cmake -S . -B build -A ARM64EC -DGW_GENERATED_DIR="${{ github.workspace }}/build/generated"
+
+      - name: Build proxy DLLs
+        run: cmake --build build --config Release
+
+      - name: Check proxy DLLs
+        run: python tools/check_dlls.py build/Release
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Test
+        run: dotnet test tests/GameFixer.Tests -c Release
+
+      - name: Publish Game Fixer (win-arm64, self-contained)
+        run: dotnet publish app/GameFixer/GameFixer.csproj -c Release -r win-arm64 -o out/app -p:Version=${{ steps.version.outputs.value }}
+
+      - name: Collect wrapper DLLs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out/wrapper | Out-Null
+          Copy-Item build/Release/dxgi.dll, build/Release/d3d11.dll, build/Release/d3d12.dll out/wrapper/
+          Copy-Item build/generated -Recurse out/wrapper/generated-exports
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc.FullName "/DAppVersion=${{ steps.version.outputs.value }}" "/DAppDir=..\out\app" "/DWrapperDir=..\out\wrapper" installer\GameFixer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameFixer-${{ steps.version.outputs.value }}
+          path: |
+            out/installer/*.exe
+            out/wrapper/
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*.exe
+          generate_release_notes: true
