@@ -317,6 +317,19 @@ public class FailureLogTests
     }
 
     [Fact]
+    public void ResetGuardStopIsExplainedAsProtectingWindows()
+    {
+        using var c = new Ctx();
+        File.WriteAllText(Path.Combine(c.WrapperDir, "reset-guard.marker"), "resets=2\r\nlimit=2\r\nrefused=D3D12CreateDevice\r\nretryAfterSeconds=41\r\n");
+        File.WriteAllText(Path.Combine(c.WrapperDir, "d3d12.log"),
+            "[12:00:09.000] RESET GUARD: 2 GPU resets in the last 60 s (limit 2). Refused D3D12CreateDevice so Windows doesn't crash\n");
+        var d = c.Check(c.Run(1))!;
+        Assert.Equal(FailureKind.ResetGuardStopped, d.Kind);
+        Assert.Contains("Windows", d.WhatHappened);
+        Assert.Contains(d.Evidence, e => e.Line.Contains("RESET GUARD"));
+    }
+
+    [Fact]
     public void FailureRecordSurvivesARestart()
     {
         using var c = new Ctx();

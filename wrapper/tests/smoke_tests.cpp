@@ -16,6 +16,7 @@
 
 #include <climits>
 #include <cstdio>
+#include <ctime>
 #include <cwctype>
 #include <functional>
 #include <map>
@@ -513,6 +514,96 @@ std::map<std::string, Scenario> Scenarios() {
             EXPECT(LogHas(L"d3d12", "CheckFeatureSupport(feature 0, "), "feature check not logged");
             EXPECT(LogHas(L"d3d12", "may treat this GPU as unsupported"), "failed feature check not logged");
         }};
+
+    // resetGuard: with 2 recent GPU resets on record, new hardware devices are
+    // refused (the game sees DXGI_ERROR_UNSUPPORTED) until the 60 s window
+    // passes. Probes and software (WARP) devices still work.
+    s["reset_guard_refuses_devices_after_repeated_resets"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"resetGuard": 2}})",
+        [](Proxies& p, const std::wstring&) {
+            std::wstring dir = Env(L"LOCALAPPDATA");
+            for (const wchar_t* part : {L"\\GameFixer", L"\\logs", L"\\"}) {
+                dir += part;
+                CreateDirectoryW(dir.c_str(), nullptr);
+            }
+            CreateDirectoryW(LogDir().c_str(), nullptr);
+            const long long now = static_cast<long long>(std::time(nullptr));
+            WriteAll(LogDir() + L"gpu-resets.txt",
+                     std::to_string(now - 300) + "\r\n" + std::to_string(now - 20) + "\r\n" + std::to_string(now - 5) + "\r\n");
+
+            IDXGIAdapter* warp = WarpAdapter(p);
+            auto create12 = p.Get<PFN_D3D12CreateDevice>(p.d3d12, "D3D12CreateDevice");
+            if (!warp || !create12) return;
+            ID3D12Device* dev = reinterpret_cast<ID3D12Device*>(1);
+            HRESULT hr = create12(warp, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&dev));
+            EXPECT(hr == static_cast<HRESULT>(0x887A0004), "D3D12CreateDevice should be refused, got 0x%08lX", hr);
+            EXPECT(dev == nullptr, "refused D3D12CreateDevice left a non-null device");
+            hr = create12(warp, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr);
+            EXPECT(SUCCEEDED(hr), "a capability probe should still work, got 0x%08lX", hr);
+
+            using PFN_D3D11CreateDevice = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+                                                           const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**,
+                                                           D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+            auto create11 = p.Get<PFN_D3D11CreateDevice>(p.d3d11, "D3D11CreateDevice");
+            if (create11) {
+                ID3D11Device* d11 = nullptr;
+                hr = create11(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d11, nullptr,
+                              nullptr);
+                EXPECT(hr == static_cast<HRESULT>(0x887A0004) && !d11, "hardware D3D11 device should be refused, got 0x%08lX", hr);
+                if (d11) d11->Release();
+                d11 = nullptr;
+                hr = create11(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d11, nullptr,
+                              nullptr);
+                EXPECT(SUCCEEDED(hr) && d11, "a WARP D3D11 device should still work, got 0x%08lX", hr);
+                if (d11) d11->Release();
+            }
+            warp->Release();
+            EXPECT(LogHas(L"d3d12", "RESET GUARD: 2 GPU resets in the last 60 s (limit 2). Refused D3D12CreateDevice"),
+                   "refusal not logged");
+            const std::string marker = ReadAll(LogDir() + L"reset-guard.marker");
+            EXPECT(marker.find("resets=2") != std::string::npos && marker.find("retryAfterSeconds=") != std::string::npos,
+                   "reset-guard.marker missing or incomplete: '%s'", marker.c_str());
+        }};
+
+    s["reset_guard_allows_devices_after_the_window"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"resetGuard": 2}})",
+        [](Proxies& p, const std::wstring&) {
+            std::wstring dir = Env(L"LOCALAPPDATA");
+            for (const wchar_t* part : {L"\\GameFixer", L"\\logs", L"\\"}) {
+                dir += part;
+                CreateDirectoryW(dir.c_str(), nullptr);
+            }
+            CreateDirectoryW(LogDir().c_str(), nullptr);
+            const long long now = static_cast<long long>(std::time(nullptr));
+            WriteAll(LogDir() + L"gpu-resets.txt", std::to_string(now - 200) + "\r\n" + std::to_string(now - 90) + "\r\n");
+            ID3D12Device* dev = CreateD3D12(p);
+            if (dev) { UseDevice(dev); dev->Release(); }
+            EXPECT(!LogHas(L"d3d12", "RESET GUARD"), "old resets should not block");
+        }};
+
+    // A real device removal (ID3D12Device5::RemoveDevice on WARP) is recorded
+    // in the shared history that resetGuard reads.
+    s["device_removal_is_recorded"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (!dev) return;
+        ID3D12Device5* d5 = nullptr;
+        if (FAILED(dev->QueryInterface(__uuidof(ID3D12Device5), reinterpret_cast<void**>(&d5))) || !d5) {
+            std::printf("    (skipped: ID3D12Device5 not available)\n");
+            dev->Release();
+            return;
+        }
+        d5->RemoveDevice();
+        bool recorded = false;
+        for (int i = 0; i < 100 && !recorded; ++i) {
+            recorded = LogHas(L"d3d12", "reset guard: GPU reset recorded (d3d12)");
+            if (!recorded) Sleep(100);
+        }
+        EXPECT(recorded, "device removal was not recorded");
+        EXPECT(ReadAll(LogDir() + L"gpu-resets.txt").size() >= 10, "gpu-resets.txt not written");
+        EXPECT(LogHas(L"d3d12", "DEVICE REMOVED"), "removal not logged");
+        d5->Release();
+        dev->Release();
+    }};
 
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);

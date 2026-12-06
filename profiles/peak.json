@@ -19,7 +19,8 @@
         "rules": {
           "maxFrameLatency": 1,
           "presentFixes": true,
-          "logPipelineErrors": true
+          "logPipelineErrors": true,
+          "resetGuard": 2
         }
       }
     },
@@ -38,7 +39,8 @@
           "frameCap": 60,
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
-          "copyQueueToDirect": true
+          "copyQueueToDirect": true,
+          "resetGuard": 2
         }
       }
     },
@@ -59,7 +61,8 @@
           "memoryBudgetPercent": 70,
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
-          "copyQueueToDirect": true
+          "copyQueueToDirect": true,
+          "resetGuard": 2
         }
       }
     },
@@ -81,7 +84,8 @@
           "d3d11On12": true,
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
-          "copyQueueToDirect": true
+          "copyQueueToDirect": true,
+          "resetGuard": 2
         }
       }
     }

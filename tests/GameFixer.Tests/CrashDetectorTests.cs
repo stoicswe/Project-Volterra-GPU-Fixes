@@ -120,6 +120,35 @@ public class CrashDetectorTests
     }
 
     [Fact]
+    public void ResetGuardMarkerWinsOverTheDeviceRemovedMarker()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        var dir = env.Layout.WrapperLogDirFor(g.ExePath!);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "device-removed.marker"), "api=d3d12\nreason=0x887A0006\n");
+        File.WriteAllText(Path.Combine(dir, "reset-guard.marker"), "resets=2\r\nlimit=2\r\nrefused=D3D12CreateDevice\r\nretryAfterSeconds=41\r\n");
+
+        var v = env.Detector().Evaluate(Run(g, 0));
+        Assert.True(v.Crashed);
+        Assert.StartsWith(CrashDetector.ResetGuardReason, v.Reason);
+        Assert.Contains("D3D12CreateDevice", v.Reason);
+    }
+
+    [Fact]
+    public void OldResetGuardMarkerIsIgnored()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        var dir = env.Layout.WrapperLogDirFor(g.ExePath!);
+        Directory.CreateDirectory(dir);
+        var marker = Path.Combine(dir, "reset-guard.marker");
+        File.WriteAllText(marker, "resets=2\nlimit=2\n");
+        File.SetLastWriteTimeUtc(marker, DateTime.UtcNow.AddHours(-1));
+        Assert.False(env.Detector().Evaluate(Run(g, 0)).Crashed);
+    }
+
+    [Fact]
     public void MarkerFromAnEarlierRunIsIgnored()
     {
         var (env, g) = Setup();

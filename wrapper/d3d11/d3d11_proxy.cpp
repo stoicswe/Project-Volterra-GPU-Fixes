@@ -6,6 +6,7 @@
 #include <d3d11_4.h>
 
 #include "../common/gw.h"
+#include "../common/reset_guard_win.h"
 #include "../common/present_hooks.h"
 #include "exports.h"
 
@@ -46,6 +47,14 @@ VOID CALLBACK OnDeviceRemoved(PVOID ctx, BOOLEAN) {
     char marker[128];
     _snprintf_s(marker, _TRUNCATE, "api=d3d11\r\nreason=0x%08lX\r\n", reason);
     gw::WriteMarker(L"device-removed.marker", marker);
+    gw::RecordGpuReset("d3d11");
+}
+
+// resetGuard: after repeated GPU resets, hardware devices are refused for a
+// while. WARP and other software devices still work (they don't use the GPU).
+bool Refuse(D3D_DRIVER_TYPE type, const char* fn) {
+    if (type != D3D_DRIVER_TYPE_HARDWARE && type != D3D_DRIVER_TYPE_UNKNOWN) return false;
+    return gw::DeviceCreationBlocked(fn);
 }
 
 void WatchForRemoval(ID3D11Device* device) {
@@ -87,6 +96,11 @@ HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE ty
     using PFN = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
                                  UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDevice");
+    if (Refuse(type, "D3D11CreateDevice")) {
+        if (device) *device = nullptr;
+        if (context) *context = nullptr;
+        return static_cast<HRESULT>(0x887A0004);  // DXGI_ERROR_UNSUPPORTED
+    }
     HRESULT hr = gw::CallReal(
         "D3D11CreateDevice", real != nullptr,
         [&] { return real(adapter, type, software, flags, levels, numLevels, sdk, device, gotLevel, context); },
@@ -105,6 +119,12 @@ HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
                                  UINT, UINT, const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDeviceAndSwapChain");
+    if (Refuse(type, "D3D11CreateDeviceAndSwapChain")) {
+        if (device) *device = nullptr;
+        if (context) *context = nullptr;
+        if (swapChain) *swapChain = nullptr;
+        return static_cast<HRESULT>(0x887A0004);  // DXGI_ERROR_UNSUPPORTED
+    }
     if (scDesc)
         gw::Guard("log swapchain", [&] {
             gw::Log("swapchain: %ux%u fmt=%d buffers=%u windowed=%d swapEffect=%d", scDesc->BufferDesc.Width,

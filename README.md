@@ -95,7 +95,7 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 
 | Level | PEAK |
 |---|---|
-| 1 | `-force-d3d11 -gpuCulling false`, 1 queued frame, Present crash guard, pipeline logging |
+| 1 | `-force-d3d11 -gpuCulling false`, 1 queued frame, Present crash guard, reset guard, pipeline logging |
 | 2 | + 60 FPS cap, D3D12 copy queues made direct, feature masking |
 | 3 | + upload splitting, 70% memory budget |
 | 4 | + D3D11 through D3D11On12 |
@@ -112,6 +112,7 @@ Rules are general, chosen by failure class rather than per game. All are off unl
 | `maxFrameLatency` | At most N frames queued on the GPU (D3D11 device setting, or a frame-latency wait object on flip-model swap chains) | Long GPU queues that end in a timeout (TDR) |
 | `presentFixes` | A crash inside `Present` drops that frame; 3 in a row report "device removed" so the game can recover | Driver crashes while presenting |
 | `copyQueueToDirect` | D3D12 copy queues, allocators and command lists are created as direct ones | Crashes in texture uploads on copy queues (Unity UUM-115028 and similar) |
+| `resetGuard` | After N GPU resets within 60 s (also across restarts of the game), refuses new hardware devices until the minute has passed. WARP/software devices and capability probes still work. On at every level with N=2 | Repeated GPU timeouts: Windows blue-screens on the 5th in a minute |
 | `logPipelineErrors` | Logs every rejected pipeline state with a summary, and each feature check (first time, and every failure). Observes only | Shader/pipeline rejections, "GPU not supported" |
 | `featureMasking`, `splitUploads`, `memoryBudgetPercent`, `d3d11On12` | Not implemented yet; ignored | |
 
@@ -163,4 +164,4 @@ This repository uses SHA-256 object IDs. `actions/checkout` can't fetch those ye
 1. Push to GitHub and get the first green CI build.
 2. Phase 0 on the Dev Kit: PEAK with `-force-d3d11 -gpuCulling false` and without, collect `Player.log`, event 4101s, and the wrapper logs.
 3. Phase 1 exit test: PEAK and one known-good game run identically with the proxies present.
-4. More phase-2 rules: smaller GPU submissions, staying under the memory budget, and closing the game cleanly before repeated GPU resets (5 resets in a minute crash Windows).
+4. More phase-2 rules: smaller GPU submissions and staying under the memory budget.

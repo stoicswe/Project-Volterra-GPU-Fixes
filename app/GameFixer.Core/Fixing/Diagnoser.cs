@@ -21,6 +21,7 @@ public enum FailureKind
     FailedToStart,         // closed with an error right after starting
     GameCrash,             // crashed, cause not identified
     ShaderRejected,        // the driver rejected a pipeline (shader set) and the game then crashed
+    ResetGuardStopped,     // repeated GPU resets; the wrapper refused new devices to protect Windows
 }
 
 /// <summary>One fact found in a log, with where it came from.</summary>
@@ -102,6 +103,15 @@ public static class Diagnoser
             return Make(FailureKind.WrapperBlockedStart, $"{name} couldn't start with crash protection",
                 "Windows couldn't load Game Fixer's crash protection files for this game, so the game closed straight away.",
                 "Crash protection has been turned off for this game. Start it again from Steam.", fatal);
+        }
+
+        if (verdict.Reason.StartsWith(CrashDetector.ResetGuardReason))
+        {
+            Find(l => l.Contains("RESET GUARD:"), out var guard);
+            return Make(FailureKind.ResetGuardStopped, $"Game Fixer stopped {name} to protect Windows",
+                "The graphics chip stopped responding several times in a minute. Windows crashes the whole PC if that keeps happening, so Game Fixer stopped the game from starting its graphics again.",
+                "Wait a minute, then start the game again from Steam. Game Fixer will use a stronger fix (lower frame rate, less work per frame). If it happens again, lower the graphics settings and save the logs.",
+                guard);
         }
 
         // Field reports (research doc, Dec 2026): EAC/BattlEye/Vanguard games say

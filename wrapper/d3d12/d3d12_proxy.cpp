@@ -12,6 +12,7 @@
 #include <d3d12.h>
 
 #include "../common/gw.h"
+#include "../common/reset_guard_win.h"
 #include "../core/dred_format.h"
 #include "device_hooks.h"
 #include "exports.h"  // export table (generated at build time, see tools/gen_exports.py)
@@ -131,6 +132,7 @@ VOID CALLBACK OnDeviceRemoved(PVOID ctx, BOOLEAN /*timedOut*/) {
     char marker[128];
     _snprintf_s(marker, _TRUNCATE, "api=d3d12\r\nreason=0x%08lX\r\n", reason);
     gw::WriteMarker(L"device-removed.marker", marker);
+    gw::RecordGpuReset("d3d12");
     if (!gw::Guard("DRED dump", [&] { DumpDred(w->device); }))
         gw::Log("DRED: reading the crash data faulted; skipped");
     // Leave the watch allocated: the thread pool may still reference it.
@@ -192,6 +194,13 @@ HRESULT WINAPI Proxy_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL minL
                                        void** device) {
     EnsureStarted();
     static auto real = Real<PFN_CreateDevice>("D3D12CreateDevice");
+
+    // After repeated GPU resets, refuse new devices for a while (resetGuard).
+    // A capability probe (ppDevice == nullptr) still answers normally.
+    if (device && gw::DeviceCreationBlocked("D3D12CreateDevice")) {
+        *device = nullptr;
+        return static_cast<HRESULT>(0x887A0004);  // DXGI_ERROR_UNSUPPORTED
+    }
 
     // ppDevice == nullptr is a capability probe; don't set anything up for it.
     if (device && real && gw::GetConfig().dred)

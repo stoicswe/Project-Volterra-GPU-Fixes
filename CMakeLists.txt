@@ -19,7 +19,8 @@ enable_testing()
 # Portable logic shared by the proxies and unit-tested everywhere.
 add_library(gw_core STATIC
   wrapper/core/config.cpp wrapper/core/policy.cpp
-  wrapper/core/dred_format.cpp wrapper/core/crumbs.cpp wrapper/core/pacing.cpp)
+  wrapper/core/dred_format.cpp wrapper/core/crumbs.cpp wrapper/core/pacing.cpp
+  wrapper/core/reset_guard.cpp)
 target_include_directories(gw_core PUBLIC wrapper)
 
 find_package(Threads REQUIRED)
@@ -43,7 +44,8 @@ set(GW_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated" CACHE PATH
 
 add_library(gw_common STATIC wrapper/common/gw.cpp wrapper/common/gw.h
   wrapper/common/present_hooks.cpp wrapper/common/present_hooks.h
-  wrapper/common/vtable_patch.cpp wrapper/common/vtable_patch.h)
+  wrapper/common/vtable_patch.cpp wrapper/common/vtable_patch.h
+  wrapper/common/reset_guard_win.cpp wrapper/common/reset_guard_win.h)
 target_link_libraries(gw_common PUBLIC gw_core)
 target_compile_definitions(gw_common PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(gw_common PUBLIC /W4 /permissive- /EHsc /GS)

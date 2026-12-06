@@ -25,6 +25,9 @@ public sealed record CrashVerdict(bool Crashed, bool WrapperSuspect, string Reas
 /// </summary>
 public sealed class CrashDetector
 {
+    /// <summary>Start of the verdict reason when the wrapper's resetGuard stopped the game's graphics.</summary>
+    public const string ResetGuardReason = "Game Fixer stopped the game's graphics after repeated GPU resets";
+
     private readonly AppLayout _layout;
     private readonly ISystem _system;
     private readonly string _tempDir;
@@ -80,7 +83,17 @@ public sealed class CrashDetector
         if (code is uint lc && LoaderFailures.TryGetValue(lc, out var loaderText))
             return new CrashVerdict(true, WrapperInstalled(run.Game), $"game didn't start: {loaderText}", Join(detail));
 
-        // 2. The wrapper saw the GPU device removed during this run.
+        // 2. The wrapper refused new graphics devices after repeated GPU resets
+        //    (resetGuard), so the game couldn't carry on. More specific than 3.
+        var guard = wrapperLogDir == null ? null : Path.Combine(wrapperLogDir, "reset-guard.marker");
+        if (guard != null && File.Exists(guard) && File.GetLastWriteTimeUtc(guard) >= run.StartUtc)
+        {
+            var m = ParseResetGuardMarker(guard);
+            detail.Add($"reset guard: {m}");
+            return new CrashVerdict(true, false, $"{ResetGuardReason} ({m})", Join(detail));
+        }
+
+        // 3. The wrapper saw the GPU device removed during this run.
         var marker = wrapperLogDir == null ? null : Path.Combine(wrapperLogDir, "device-removed.marker");
         if (marker != null && File.Exists(marker) && File.GetLastWriteTimeUtc(marker) >= run.StartUtc)
         {
@@ -89,12 +102,12 @@ public sealed class CrashDetector
             return new CrashVerdict(true, false, $"GPU reset ({m})", Join(detail));
         }
 
-        // 3. Wrapper itself reported a fatal problem and the game died early.
+        // 4. Wrapper itself reported a fatal problem and the game died early.
         string fatalLine = "";
         var wrapperFatal = wrapperLogDir != null && WrapperLogHasFatal(wrapperLogDir, run.StartUtc, out fatalLine);
         if (wrapperFatal) detail.Add($"wrapper log: {fatalLine}");
 
-        // 4. Windows error exit code.
+        // 5. Windows error exit code.
         // 0xFFFFFFFF (-1) is a common "quit with error" code, not a crash by itself.
         bool errorExit = code is uint ec && ec >= 0xC0000000u && ec != 0xFFFFFFFFu;
         string? crashText = null;
@@ -117,7 +130,7 @@ public sealed class CrashDetector
         if (code is uint fc && fc != 0 && run.EndUtc - run.StartUtc < FailedStartWindow)
             return new CrashVerdict(true, wrapperFatal, $"closed with an error right after starting (exit code {(int)fc})", Join(detail));
 
-        // 5. Unity crash report or Player.log.
+        // 6. Unity crash report or Player.log.
         if (run.Game.UnityCompany is { } company && run.Game.UnityProduct is { } product)
         {
             var crashes = Path.Combine(_tempDir, company, product, "Crashes");
@@ -138,7 +151,7 @@ public sealed class CrashDetector
             }
         }
 
-        // 6. Windows GPU reset while the game ran.
+        // 7. Windows GPU reset while the game ran.
         try
         {
             if (_system.GpuResetSince(run.StartUtc))
@@ -161,6 +174,22 @@ public sealed class CrashDetector
 
     private bool WrapperInstalled(GameInfo g) =>
         g.ExePath != null && GameInspector.ProxyDlls.Any(d => File.Exists(Path.Combine(Path.GetDirectoryName(g.ExePath)!, d)));
+
+    /// <summary>"resets=2 refused=D3D12CreateDevice" -> "2 resets in a minute, refused D3D12CreateDevice".</summary>
+    internal static string ParseResetGuardMarker(string path)
+    {
+        try
+        {
+            var kv = File.ReadAllLines(path).Select(l => l.Split('=', 2)).Where(p => p.Length == 2)
+                .GroupBy(p => p[0].Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Last()[1].Trim(), StringComparer.OrdinalIgnoreCase);
+            return $"{kv.GetValueOrDefault("resets") ?? "?"} resets in a minute, refused {kv.GetValueOrDefault("refused") ?? "a new device"}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"marker unreadable: {ex.Message}";
+        }
+    }
 
     /// <summary>"api=d3d12 reason=0x887A0006" -> "DirectX 12, DXGI_ERROR_DEVICE_HUNG".</summary>
     internal static string ParseMarker(string path)

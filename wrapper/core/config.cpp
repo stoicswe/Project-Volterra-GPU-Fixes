@@ -178,6 +178,8 @@ void ParseObject(const std::string& text, size_t start, bool rules, Config* out,
                 SetBool(key, lit, &out->presentFixes, w);
             } else if (key == "copyQueueToDirect") {
                 SetBool(key, lit, &out->copyQueueToDirect, w);
+            } else if (key == "resetGuard") {
+                ReadInt(key, lit, 0, 4, &out->resetGuard, w, " (0 = off)");
             } else if (key == "logPipelineErrors") {
                 SetBool(key, lit, &out->logPipelineErrors, w);
             }

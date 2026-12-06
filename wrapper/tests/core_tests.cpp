@@ -13,6 +13,7 @@
 #include "../core/dred_format.h"
 #include "../core/pacing.h"
 #include "../core/policy.h"
+#include "../core/reset_guard.h"
 #include "mini_test.h"
 
 using namespace gw;
@@ -495,3 +496,46 @@ TEST(present_faults_reset_after_a_good_frame) {
 }
 
 int main(int argc, char** argv) { return mini::RunAll(argc > 1 ? argv[1] : nullptr); }
+
+// ------------------------------------------------------------- reset guard --
+TEST(reset_guard_parses_history_and_skips_junk) {
+    auto t = ParseResetTimes("1700000000\r\n  1700000030 \nnot a time\n-5\n\n99999999999999999999999\n1700000045");
+    CHECK_EQ(t.size(), size_t(3));
+    CHECK_EQ(t[0], int64_t(1700000000));
+    CHECK_EQ(t[2], int64_t(1700000045));
+    CHECK(ParseResetTimes("").empty());
+}
+
+TEST(reset_guard_prunes_old_and_future_times) {
+    auto t = PruneResetTimes({100, 150, 159, 200, 500}, 200);
+    CHECK_EQ(t.size(), size_t(3));  // 100 is 100 s old; 500 is in the future (clock change)
+    CHECK_EQ(t[0], int64_t(150));
+    CHECK_EQ(FormatResetTimes(t), std::string("150\r\n159\r\n200\r\n"));
+    CHECK(ParseResetTimes(FormatResetTimes(t)) == t);
+}
+
+TEST(reset_guard_trips_at_the_limit) {
+    const int64_t now = 1000;
+    CHECK(!TooManyResets({990}, now, 2));
+    CHECK(TooManyResets({950, 990}, now, 2));
+    CHECK(!TooManyResets({900, 990}, now, 2));  // the first is outside the 60 s window
+    CHECK(!TooManyResets({950, 990}, now, 0));  // rule off
+    CHECK(TooManyResets({990}, now, 1));
+}
+
+TEST(reset_guard_says_when_devices_are_allowed_again) {
+    CHECK_EQ(SecondsUntilAllowed({950, 990}, 1000, 2), int64_t(10));   // 950 leaves the window at 1010
+    CHECK_EQ(SecondsUntilAllowed({950, 970, 990}, 1000, 2), int64_t(30));  // need 2 to leave: 970 at 1030
+    CHECK_EQ(SecondsUntilAllowed({990}, 1000, 2), int64_t(0));
+}
+
+TEST(reset_guard_rule_is_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"resetGuard": 2}})", &c, &w);
+    CHECK_EQ(c.resetGuard, 2);
+    Config bad;
+    ParseConfig(R"({"rules": {"resetGuard": 9}})", &bad, &w);
+    CHECK_EQ(bad.resetGuard, 0);
+    CHECK(AnyContains(w, "'resetGuard'"));
+}
