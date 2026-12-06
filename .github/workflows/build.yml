@@ -92,6 +92,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win {
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+              [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+              [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+          }
+          "@
           New-Item -ItemType Directory -Force out/screenshots | Out-Null
           $log = Join-Path $env:LOCALAPPDATA "GameFixer\gamefixer.log"
           $theme = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -104,10 +114,21 @@ jobs:
               if (Test-Path $log) { Get-Content $log -Tail 40 }
               throw "Game Fixer closed on its own ($($mode.name) mode), exit code $($p.ExitCode)"
             }
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            # Capture the app's own window (PrintWindow works even when the runner's
+            # desktop has the Windows setup screen on top).
+            $p.Refresh()
+            $hwnd = $p.MainWindowHandle
+            if ($hwnd -eq [IntPtr]::Zero) { throw "Game Fixer has no main window ($($mode.name) mode)" }
+            [Win]::ShowWindow($hwnd, 9) | Out-Null   # SW_RESTORE
+            Start-Sleep -Seconds 2
+            $r = New-Object Win+RECT
+            [Win]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+            $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+            $bmp = New-Object System.Drawing.Bitmap $w, $h
             $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $hdc = $g.GetHdc()
+            [Win]::PrintWindow($hwnd, $hdc, 2) | Out-Null   # PW_RENDERFULLCONTENT
+            $g.ReleaseHdc($hdc)
             $bmp.Save("out/screenshots/main-window-$($mode.name).png", [System.Drawing.Imaging.ImageFormat]::Png)
             # Also a small JPEG in the log, for reviewers who can't download artifacts.
             $jpg = "out/screenshots/main-window-$($mode.name).jpg"
