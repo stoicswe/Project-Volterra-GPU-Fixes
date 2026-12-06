@@ -207,7 +207,8 @@ public partial class MainWindow : FluentWindow
             SetButtonsEnabled(true);
             RefreshRows();
         }
-        if (showProblems && outcome != null && outcome.Issues.Count > 0)
+        // "Steam isn't installed" is already shown in place of the game list.
+        if (showProblems && outcome != null && outcome.Issues.Any(i => i.Problem != Problem.SteamNotFound))
             ShowProblem(outcome.Ok ? "Done, with a note" : "Something didn't work", outcome.UserSummary,
                         outcome.Ok ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
     }

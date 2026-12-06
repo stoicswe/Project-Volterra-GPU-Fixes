@@ -103,6 +103,22 @@ jobs:
           }
           "@
           New-Item -ItemType Directory -Force out/screenshots | Out-Null
+          # A fake Steam library with two games, so the screenshots show game cards.
+          $steam = Join-Path $env:RUNNER_TEMP "fakesteam"
+          $apps = Join-Path $steam "steamapps"
+          foreach ($game in @(@{ id = "3527290"; name = "PEAK"; dir = "PEAK"; exe = "PEAK.exe" },
+                              @{ id = "480"; name = "Spacewar"; dir = "Spacewar"; exe = "Spacewar.exe" })) {
+            $gd = Join-Path $apps "common\$($game.dir)"
+            New-Item -ItemType Directory -Force $gd | Out-Null
+            Copy-Item "$env:WINDIR\System32\notepad.exe" (Join-Path $gd $game.exe)
+            "`"AppState`"`n{`n`t`"appid`"`t`t`"$($game.id)`"`n`t`"name`"`t`t`"$($game.name)`"`n`t`"installdir`"`t`t`"$($game.dir)`"`n}`n" |
+              Set-Content -Path (Join-Path $apps "appmanifest_$($game.id).acf") -Encoding utf8NoBOM
+          }
+          $vdfPath = $steam.Replace("\", "\\")
+          "`"libraryfolders`"`n{`n`t`"0`"`n`t{`n`t`t`"path`"`t`t`"$vdfPath`"`n`t}`n}`n" |
+            Set-Content -Path (Join-Path $apps "libraryfolders.vdf") -Encoding utf8NoBOM
+          New-Item -Path "HKCU:\Software\Valve\Steam" -Force | Out-Null
+          Set-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamPath -Value $steam
           $log = Join-Path $env:LOCALAPPDATA "GameFixer\gamefixer.log"
           $theme = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           New-Item -Path $theme -Force | Out-Null
