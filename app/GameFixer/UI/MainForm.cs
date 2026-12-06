@@ -196,6 +196,18 @@ public sealed class MainForm : Form
         catch (Exception ex) { AppLog.Warn("ui", "could not open Explorer", ex); }
     }
 
+    private async void OnSaveLogs(GameInfo g)
+    {
+        string? path = null;
+        var failures = new FailureLog(_layout, _detector, Path.GetTempPath(), _service);
+        await RunBusy($"Saving the logs for {g.Name}...", () =>
+            failures.SaveLogs(g, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), out path));
+        if (path == null) return;
+        MessageBox.Show(this, $"Saved to your Desktop as {Path.GetFileName(path)}.\nSend that one file to whoever set up Game Fixer.", "Game Fixer");
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { AppLog.Warn("ui", "could not open Explorer", ex); }
+    }
+
     /// <summary>Runs work off the UI thread, then shows the player any problems in plain words.</summary>
     private async Task RunBusy(string message, Func<Outcome> work, bool showProblems = true)
     {
@@ -269,11 +281,25 @@ public sealed class MainForm : Form
         var text = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         text.Controls.Add(name);
         text.Controls.Add(detail);
+        if (st.LastFailure is { } last)
+            text.Controls.Add(new Label
+            {
+                Text = $"Last problem ({last.EndUtc.ToLocalTime():g}): {last.Title}",
+                AutoSize = true,
+                ForeColor = Color.Firebrick,
+                MaximumSize = new Size(560, 0),
+            });
 
         var toggle = new CheckBox { Text = "Fix this game", Checked = st.Enabled, AutoSize = true, Margin = new Padding(8, 6, 8, 0) };
         toggle.CheckedChanged += (_, _) => OnToggle(g, toggle.Checked);
         var right = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         right.Controls.Add(toggle);
+        if (st.LastFailure != null)
+        {
+            var logs = new Button { Text = "Save the logs", AutoSize = true };
+            logs.Click += (_, _) => OnSaveLogs(g);
+            right.Controls.Add(logs);
+        }
         if (st.Enabled && !st.Unsupported && st.Level < _service.ProfileFor(g).MaxLevel)
         {
             var stronger = new Button { Text = "Try a stronger fix", AutoSize = true };

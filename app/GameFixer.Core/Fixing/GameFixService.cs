@@ -53,7 +53,7 @@ public sealed class GameFixService
         Journal = new ChangeJournal(_layout.UserJournalFile, _system);
     }
 
-    private void SaveState()
+    internal void SaveState()
     {
         try { State.Save(_layout.StateFile); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

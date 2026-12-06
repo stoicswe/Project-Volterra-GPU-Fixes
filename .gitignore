@@ -7,3 +7,4 @@ obj/
 .vs/
 .DS_Store
 _old-layout-delete-me/
+__pycache__/

@@ -5,10 +5,12 @@ using GameFixer.Platform;
 namespace GameFixer.Windows;
 
 /// <summary>
-/// Tray helper started at login (GameFixer.exe --watch). Notices when a fixed
-/// game starts and stops, asks <see cref="CrashDetector"/> whether it crashed,
-/// and lets <see cref="GameFixService.HandleRun"/> pick the response
-/// (stronger fix, turn the wrapper off, or "not supported yet").
+/// Tray helper started at login (GameFixer.exe --watch). Notices when any
+/// installed Steam game starts and stops, asks <see cref="CrashDetector"/>
+/// whether it failed, explains why with <see cref="FailureLog"/> and offers to
+/// zip the logs (click the notification). For games with the fix on,
+/// <see cref="GameFixService.HandleRun"/> also picks the response (stronger
+/// fix, turn the wrapper off, or "not supported yet").
 /// Every step is logged; a failure in one tick never stops the watcher.
 /// [untested on the Dev Kit: exit codes seen through x64 emulation]
 /// </summary>
@@ -22,6 +24,9 @@ public sealed class CrashWatcher : ApplicationContext
     private readonly System.Windows.Forms.Timer _timer;
     private readonly GameFixService _service;
     private readonly CrashDetector _detector;
+    private readonly FailureLog _failures;
+    /// <summary>The game whose logs a click on the current notification saves.</summary>
+    private GameInfo? _notifiedGame;
     private readonly EventWaitHandle _stop = new(false, EventResetMode.ManualReset, StopEventName);
     private readonly Dictionary<int, Running> _running = new();
     private DateTime _lastRefresh = DateTime.MinValue;
@@ -32,6 +37,7 @@ public sealed class CrashWatcher : ApplicationContext
         _service = new GameFixService(layout, system);
         _detector = new CrashDetector(layout, system, Path.GetTempPath(),
                                       Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        _failures = new FailureLog(layout, _detector, Path.GetTempPath(), _service);
         _tray = new NotifyIcon
         {
             Icon = SystemIcons.Shield,
@@ -41,6 +47,7 @@ public sealed class CrashWatcher : ApplicationContext
         };
         _tray.ContextMenuStrip.Items.Add("Open Game Fixer", null, (_, _) => OpenWindow());
         _tray.DoubleClick += (_, _) => OpenWindow();
+        _tray.BalloonTipClicked += (_, _) => SaveLogsForNotifiedGame();
         _timer = new System.Windows.Forms.Timer { Interval = 2000 };
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
@@ -85,18 +92,19 @@ public sealed class CrashWatcher : ApplicationContext
 
     private void FindStartedGames()
     {
+        // One process snapshot per tick, matched against every installed game,
+        // so the watcher stays cheap with large libraries.
+        var byName = new Dictionary<string, GameInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in _service.Games)
+            if (g.ExePath != null) byName.TryAdd(Path.GetFileNameWithoutExtension(g.ExePath), g);
+        foreach (var p in Process.GetProcesses())
         {
-            if (g.ExePath == null || !_service.State.For(g.AppId).Enabled) continue;
-            foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(g.ExePath)))
-            {
-                if (_running.ContainsKey(p.Id)) { p.Dispose(); continue; }
-                DateTime start;
-                try { start = p.StartTime.ToUniversalTime(); }
-                catch (Exception) { start = DateTime.UtcNow; }
-                _running[p.Id] = new Running(g, p, start);
-                AppLog.Info("watcher", $"{g.Name} started (pid {p.Id})");
-            }
+            if (_running.ContainsKey(p.Id) || !byName.TryGetValue(p.ProcessName, out var g)) { p.Dispose(); continue; }
+            DateTime start;
+            try { start = p.StartTime.ToUniversalTime(); }
+            catch (Exception) { start = DateTime.UtcNow; }
+            _running[p.Id] = new Running(g, p, start);
+            AppLog.Info("watcher", $"{g.Name} started (pid {p.Id})");
         }
     }
 
@@ -116,11 +124,19 @@ public sealed class CrashWatcher : ApplicationContext
             r.Process.Dispose();
 
             _service.Reload();
-            var verdict = _detector.Evaluate(new GameRun(r.Game, r.StartUtc, DateTime.UtcNow, code));
-            var response = _service.HandleRun(r.Game, verdict);
-            if (response == null) continue;
-            Notify(response.Title, response.Message);
-            if (response.NeedsSteamRestart)
+            var run = new GameRun(r.Game, r.StartUtc, DateTime.UtcNow, code);
+            var verdict = _detector.Evaluate(run);
+            var diagnosis = _failures.Check(run, verdict);
+            var fixOn = _service.State.For(r.Game.AppId).Enabled;
+            var response = fixOn ? _service.HandleRun(r.Game, verdict) : null;
+            if (diagnosis == null && response == null) continue;
+
+            const string clickHint = "\n\nClick here to save the logs to your Desktop.";
+            if (response != null)
+                Notify(response.Title, (diagnosis != null ? diagnosis.WhatHappened + " " : "") + response.Message + clickHint, r.Game);
+            else
+                Notify(diagnosis!.Title, $"{diagnosis.WhatHappened} {diagnosis.WhatToTry}{clickHint}", r.Game);
+            if (response?.NeedsSteamRestart == true)
             {
                 var o = _service.ApplyLaunchOptions(new[] { r.Game });
                 if (!o.Ok) Notify($"Couldn't finish the fix for {r.Game.Name}", o.UserSummary);
@@ -128,12 +144,43 @@ public sealed class CrashWatcher : ApplicationContext
         }
     }
 
-    private void Notify(string title, string text)
+    private void Notify(string title, string text, GameInfo? logsFor = null)
     {
+        _notifiedGame = logsFor;
         _tray.BalloonTipTitle = title;
-        _tray.BalloonTipText = text.Length > 250 ? text[..247] + "..." : text;
+        // Windows cuts balloon text at about 255 characters; keep the click hint visible.
+        const int max = 250;
+        if (text.Length > max)
+        {
+            var hint = text.LastIndexOf("\n\nClick here", StringComparison.Ordinal);
+            text = hint > 0 ? text[..Math.Max(0, max - (text.Length - hint) - 3)] + "..." + text[hint..] : text[..(max - 3)] + "...";
+        }
+        _tray.BalloonTipText = text;
         _tray.ShowBalloonTip(10_000);
         AppLog.Info("watcher", $"notified: {title}: {text}");
+    }
+
+    private void SaveLogsForNotifiedGame()
+    {
+        var g = _notifiedGame;
+        if (g == null) { OpenWindow(); return; }
+        try
+        {
+            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            var o = _failures.SaveLogs(g, desktop, out var zip);
+            if (!o.Ok || zip == null)
+            {
+                Notify("Couldn't save the logs", o.UserSummary);
+                return;
+            }
+            Notify($"Saved the logs for {g.Name}", $"{Path.GetFileName(zip)} is on your Desktop. Send that one file to whoever set up Game Fixer.");
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("watcher", $"saving logs for {g.Name} failed", ex);
+            Notify("Couldn't save the logs", UserText.For(Problem.ReportFailed, g.Name));
+        }
     }
 
     protected override void Dispose(bool disposing)

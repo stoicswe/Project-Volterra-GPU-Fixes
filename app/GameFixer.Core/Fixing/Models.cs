@@ -60,6 +60,21 @@ public sealed class GameState
     /// <summary>The wrapper DLLs stopped this game from starting; use launch options only.</summary>
     public bool WrapperDisabled { get; set; }
     public string? WrapperDisabledReason { get; set; }
+    /// <summary>The last failed run, so "Save the logs" still works after the notification is gone.</summary>
+    public FailureRecord? LastFailure { get; set; }
+}
+
+public sealed class FailureRecord
+{
+    public DateTime StartUtc { get; set; }
+    public DateTime EndUtc { get; set; }
+    public int? ExitCode { get; set; }
+    public string Title { get; set; } = "";
+    public FailureKind Kind { get; set; }
+    public bool Crashed { get; set; }
+    public bool WrapperSuspect { get; set; }
+    public string Reason { get; set; } = "";
+    public string Detail { get; set; } = "";
 }
 
 public sealed class AppState

@@ -33,6 +33,9 @@ public sealed class CrashDetector
     /// <summary>Runs shorter than this that fail with a wrapper FATAL in the log are blamed on the wrapper.</summary>
     public static readonly TimeSpan EarlyExit = TimeSpan.FromSeconds(20);
 
+    /// <summary>A non-zero exit sooner than this counts as "failed to start".</summary>
+    public static readonly TimeSpan FailedStartWindow = TimeSpan.FromSeconds(15);
+
     public CrashDetector(AppLayout layout, ISystem system, string tempDir, string userProfileDir)
     {
         _layout = layout;
@@ -107,6 +110,12 @@ public sealed class CrashDetector
             return new CrashVerdict(true, wrapperFatal && early,
                                     $"crashed (exit code 0x{code:X8}{(crashText != null ? ", " + crashText : "")})", Join(detail));
         }
+
+        // 4b. Closed with a (non-crash) error code within seconds: the game gave up
+        // starting, e.g. after its graphics setup failed. Exit code 0 is a normal
+        // quit or a launcher handing over, so it never counts.
+        if (code is uint fc && fc != 0 && run.EndUtc - run.StartUtc < FailedStartWindow)
+            return new CrashVerdict(true, wrapperFatal, $"closed with an error right after starting (exit code {(int)fc})", Join(detail));
 
         // 5. Unity crash report or Player.log.
         if (run.Game.UnityCompany is { } company && run.Game.UnityProduct is { } product)
