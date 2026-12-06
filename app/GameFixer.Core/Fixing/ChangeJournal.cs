@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Microsoft.Win32;
+using GameFixer.Platform;
 using GameFixer.Steam;
 
 namespace GameFixer.Fixing;
@@ -19,10 +19,19 @@ public sealed class Change
     public string? OldValue { get; set; }           // null = there was no value
     public string? NewValue { get; set; }
 
-    // RegistryValue (HKLM, 64-bit view)
+    // RegistryValue (HKLM, 64-bit view) and RunKey
     public string? RegistryKey { get; set; }
     public string? ValueName { get; set; }
     public int? OldDword { get; set; }              // null = value did not exist
+
+    public override string ToString() => Kind switch
+    {
+        "FileAdded" => $"file {Path}",
+        "LaunchOptions" => $"launch options for app {AppId} in {ConfigFile}",
+        "RegistryValue" => $"HKLM\\{RegistryKey}\\{ValueName}",
+        "RunKey" => $"autostart {ValueName}",
+        _ => Kind,
+    };
 }
 
 /// <summary>
@@ -33,21 +42,30 @@ public sealed class ChangeJournal
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
     private readonly string _file;
+    private readonly ISystem _system;
+    private readonly IMachineRegistry? _registry;
     public List<Change> Changes { get; private set; } = new();
 
-    public ChangeJournal(string file)
+    /// <summary>A damaged journal is kept as .broken for the report; undo then
+    /// can't know about those changes, which is logged as an error.</summary>
+    public bool WasDamaged { get; }
+
+    public ChangeJournal(string file, ISystem system, IMachineRegistry? registry = null)
     {
         _file = file;
+        _system = system;
+        _registry = registry;
         try
         {
             if (File.Exists(file))
                 Changes = JsonSerializer.Deserialize<List<Change>>(File.ReadAllText(file), Options) ?? new();
         }
-        catch (Exception ex) when (ex is IOException or JsonException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            AppLog.Write($"journal {file} unreadable: {ex.Message}");
-            // Keep the broken file for a report instead of overwriting it.
-            try { File.Copy(file, file + ".broken", overwrite: true); } catch (IOException) { }
+            WasDamaged = true;
+            AppLog.Error("journal", $"{file} unreadable; earlier changes can't be undone automatically", ex);
+            try { File.Copy(file, file + ".broken", overwrite: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -62,11 +80,12 @@ public sealed class ChangeJournal
     public bool HasFile(string path) =>
         Changes.Any(c => c.Kind == "FileAdded" && string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Reverses matching changes newest-first and drops them from the journal.
-    /// Returns the number of changes that could not be reversed.</summary>
-    public int Undo(Func<Change, bool> which)
+    /// <summary>Reverses matching changes newest-first. Each one that works is
+    /// dropped from the journal; each one that fails stays, so a later undo retries it.
+    /// Returns the changes that could not be reversed.</summary>
+    public List<(Change Change, Exception Error)> Undo(Func<Change, bool> which)
     {
-        int failures = 0;
+        var failed = new List<(Change, Exception)>();
         for (int i = Changes.Count - 1; i >= 0; i--)
         {
             var c = Changes[i];
@@ -75,48 +94,45 @@ public sealed class ChangeJournal
             {
                 Reverse(c);
                 Changes.RemoveAt(i);
+                AppLog.Info("undo", $"reversed {c}");
             }
             catch (Exception ex)
             {
-                failures++;
-                AppLog.Write($"undo failed for {c.Kind} {c.Path ?? c.ConfigFile ?? c.ValueName}: {ex.Message}");
+                failed.Add((c, ex));
+                AppLog.Warn("undo", $"could not reverse {c}; kept for the next undo", ex);
             }
             Save();
         }
-        return failures;
+        return failed;
     }
 
-    private static void Reverse(Change c)
+    private void Reverse(Change c)
     {
         switch (c.Kind)
         {
             case "FileAdded":
+                if (c.Path == null || !File.Exists(c.Path)) break;
                 // Only delete files that are still ours (a game update may have replaced them).
-                if (c.Path != null && File.Exists(c.Path) && GameInspector.IsOurFile(c.Path))
-                    File.Delete(c.Path);
+                if (GameInspector.IsOurFile(c.Path, _system)) File.Delete(c.Path);
+                else AppLog.Info("undo", $"{c.Path} is no longer ours, leaving it");
                 break;
             case "LaunchOptions":
                 if (c.ConfigFile == null || !File.Exists(c.ConfigFile)) break;
                 var current = LaunchOptions.Get(c.ConfigFile, c.AppId);
                 // If the user edited the options after us, leave their edit alone.
                 if (current == c.NewValue) LaunchOptions.Set(c.ConfigFile, c.AppId, c.OldValue);
-                else AppLog.Write($"launch options for {c.AppId} changed since we set them; leaving '{current}'");
+                else AppLog.Info("undo", $"launch options for {c.AppId} changed since we set them; leaving '{current}'");
                 break;
             case "RegistryValue":
-                using (var key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
-                                            .OpenSubKey(c.RegistryKey!, writable: true))
-                {
-                    if (key == null) break;
-                    if (c.OldDword is int old) key.SetValue(c.ValueName!, old, RegistryValueKind.DWord);
-                    else key.DeleteValue(c.ValueName!, throwOnMissingValue: false);
-                }
+                if (_registry == null) throw new InvalidOperationException("registry change needs the elevated system journal");
+                if (c.OldDword is int old) _registry.SetDword(c.RegistryKey!, c.ValueName!, old);
+                else _registry.DeleteValue(c.RegistryKey!, c.ValueName!);
                 break;
             case "RunKey":
-                using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true))
-                    run?.DeleteValue(c.ValueName!, throwOnMissingValue: false);
+                _system.SetAutostart(c.ValueName!, null);
                 break;
             default:
-                throw new InvalidOperationException($"unknown change kind {c.Kind}");
+                throw new InvalidOperationException($"unknown change kind '{c.Kind}'");
         }
     }
 }

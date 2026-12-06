@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GameFixer.Platform;
 
 namespace GameFixer.Fixing;
 
@@ -37,6 +38,7 @@ public sealed class GameInfo
     public string? ExePath { get; set; }
     public bool IsUnity { get; set; }
     public bool IsX64 { get; set; }
+    public ushort ExeMachine { get; set; }
     public string? AntiCheat { get; set; }
     /// <summary>Another mod's dxgi/d3d11/d3d12.dll is already in the game folder.</summary>
     public string? ForeignProxy { get; set; }
@@ -55,6 +57,9 @@ public sealed class GameState
     public DateTime? LastCrashUtc { get; set; }
     public string? LastCrashReason { get; set; }
     public int CrashesAtCurrentLevel { get; set; }
+    /// <summary>The wrapper DLLs stopped this game from starting; use launch options only.</summary>
+    public bool WrapperDisabled { get; set; }
+    public string? WrapperDisabledReason { get; set; }
 }
 
 public sealed class AppState
@@ -67,21 +72,25 @@ public sealed class AppState
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    public static AppState Load()
+    /// <summary>Loads state.json. A damaged file is kept as state.json.broken (for the
+    /// report) and Game Fixer starts fresh instead of failing.</summary>
+    public static AppState Load(string file)
     {
         try
         {
-            if (File.Exists(AppPaths.StateFile))
-                return JsonSerializer.Deserialize<AppState>(File.ReadAllText(AppPaths.StateFile), Options) ?? new();
+            if (File.Exists(file))
+                return JsonSerializer.Deserialize<AppState>(File.ReadAllText(file), Options) ?? new();
         }
-        catch (Exception ex) when (ex is IOException or JsonException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            AppLog.Write($"state.json unreadable, starting fresh: {ex.Message}");
+            AppLog.Warn("state", $"{file} unreadable, starting fresh", ex);
+            try { File.Copy(file, file + ".broken", overwrite: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return new AppState();
     }
 
-    public void Save() => AtomicFile.WriteAllText(AppPaths.StateFile, JsonSerializer.Serialize(this, Options));
+    public void Save(string file) => AtomicFile.WriteAllText(file, JsonSerializer.Serialize(this, Options));
 
     public GameState For(int appId)
     {

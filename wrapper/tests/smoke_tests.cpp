@@ -1,0 +1,379 @@
+// End-to-end tests of the built proxy DLLs in real processes (Windows only).
+// Uses WARP, Windows' software GPU, so it runs on CI machines without a GPU.
+//
+//   wrapper_smoke_tests.exe <folder with the built dxgi/d3d11/d3d12.dll> [scenario]
+//
+// Each scenario runs in its own child process with its own game folder,
+// gpuwrap.json and %LOCALAPPDATA%, because the proxies read their settings
+// once per process. The parent checks the exit code; the child checks the
+// results (return codes, logs, markers) and prints what failed.
+//
+// [untested] Written against the Windows SDK; first run is in CI.
+#include <windows.h>
+#include <d3d11.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+#define EXPECT(cond, ...)                                              \
+    do {                                                               \
+        if (!(cond)) {                                                 \
+            ++g_failures;                                              \
+            std::printf("    FAILED %s (line %d): ", #cond, __LINE__); \
+            std::printf(__VA_ARGS__);                                  \
+            std::printf("\n");                                         \
+        }                                                              \
+    } while (0)
+
+std::wstring Env(const wchar_t* name) {
+    wchar_t buf[MAX_PATH] = L"";
+    DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH);
+    return (n && n < MAX_PATH) ? buf : L"";
+}
+
+std::wstring ExeName() {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring s = path;
+    s = s.substr(s.find_last_of(L'\\') + 1);
+    return s.substr(0, s.find_last_of(L'.'));
+}
+
+std::wstring LogDir() { return Env(L"LOCALAPPDATA") + L"\\GameFixer\\logs\\" + ExeName() + L"\\"; }
+
+std::string ReadAll(const std::wstring& path) {
+    // FILE_SHARE_WRITE: the proxy may still have its log open.
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return "";
+    std::string out;
+    char buf[4096];
+    DWORD got = 0;
+    while (ReadFile(f, buf, sizeof(buf), &got, nullptr) && got) out.append(buf, got);
+    CloseHandle(f);
+    return out;
+}
+
+void WriteAll(const std::wstring& path, const std::string& text) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &w, nullptr);
+    CloseHandle(f);
+}
+
+bool Exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+bool LogHas(const wchar_t* module, const char* text) {
+    return ReadAll(LogDir() + module + L".log").find(text) != std::string::npos;
+}
+
+bool WaitForFile(const std::wstring& path, DWORD ms) {
+    for (DWORD waited = 0; waited < ms; waited += 100) {
+        if (Exists(path)) return true;
+        Sleep(100);
+    }
+    return Exists(path);
+}
+
+// ------------------------------------------------------- proxy entry points --
+struct Proxies {
+    HMODULE dxgi = nullptr, d3d11 = nullptr, d3d12 = nullptr;
+    bool Load(const std::wstring& dir) {
+        dxgi = LoadLibraryW((dir + L"\\dxgi.dll").c_str());
+        d3d11 = LoadLibraryW((dir + L"\\d3d11.dll").c_str());
+        d3d12 = LoadLibraryW((dir + L"\\d3d12.dll").c_str());
+        EXPECT(dxgi && d3d11 && d3d12, "could not load the proxies from %ls (error %lu)", dir.c_str(), GetLastError());
+        return dxgi && d3d11 && d3d12;
+    }
+    template <typename T>
+    T Get(HMODULE m, const char* name) {
+        auto p = reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(m, name)));
+        EXPECT(p != nullptr, "proxy does not export %s", name);
+        return p;
+    }
+};
+
+using PFN_CreateFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
+using PFN_D3D12CreateDevice = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+
+IDXGIAdapter* WarpAdapter(Proxies& p) {
+    auto create = p.Get<PFN_CreateFactory2>(p.dxgi, "CreateDXGIFactory2");
+    IDXGIFactory4* f = nullptr;
+    HRESULT hr = create ? create(0, __uuidof(IDXGIFactory4), reinterpret_cast<void**>(&f)) : E_FAIL;
+    EXPECT(SUCCEEDED(hr) && f, "CreateDXGIFactory2 through the proxy failed: 0x%08lX", hr);
+    if (!f) return nullptr;
+    IDXGIAdapter* warp = nullptr;
+    hr = f->EnumWarpAdapter(__uuidof(IDXGIAdapter), reinterpret_cast<void**>(&warp));
+    EXPECT(SUCCEEDED(hr) && warp, "EnumWarpAdapter failed: 0x%08lX", hr);
+    f->Release();
+    return warp;
+}
+
+ID3D12Device* CreateD3D12(Proxies& p) {
+    IDXGIAdapter* warp = WarpAdapter(p);
+    auto create = p.Get<PFN_D3D12CreateDevice>(p.d3d12, "D3D12CreateDevice");
+    if (!warp || !create) return nullptr;
+    ID3D12Device* dev = nullptr;
+    HRESULT hr = create(warp, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&dev));
+    EXPECT(SUCCEEDED(hr) && dev, "D3D12CreateDevice(WARP) through the proxy failed: 0x%08lX", hr);
+    warp->Release();
+    return dev;
+}
+
+// Proves the device really works: submit an empty signal and wait for it.
+void UseDevice(ID3D12Device* dev) {
+    D3D12_COMMAND_QUEUE_DESC qd = {};
+    ID3D12CommandQueue* q = nullptr;
+    ID3D12Fence* fence = nullptr;
+    EXPECT(SUCCEEDED(dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))), "CreateCommandQueue");
+    EXPECT(SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&fence))), "CreateFence");
+    if (q && fence) {
+        q->Signal(fence, 1);
+        HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        fence->SetEventOnCompletion(1, ev);
+        EXPECT(WaitForSingleObject(ev, 10000) == WAIT_OBJECT_0, "GPU work did not finish");
+        CloseHandle(ev);
+    }
+    if (fence) fence->Release();
+    if (q) q->Release();
+}
+
+// ------------------------------------------------------------------ scenarios --
+struct Scenario {
+    const char* config;  // gpuwrap.json contents, nullptr = no file
+    std::function<void(Proxies&, const std::wstring& gameDir)> run;
+    const char* faultExport = nullptr;  // GW_TEST_FAULT
+    bool unwritableLogs = false;
+};
+
+const char* kDefaultConfig = R"({ "writtenBy": "Game Fixer", "profile": "smoke", "level": 1 })";
+
+std::map<std::string, Scenario> Scenarios() {
+    std::map<std::string, Scenario> s;
+
+    s["d3d12_passthrough"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        auto create = p.Get<PFN_D3D12CreateDevice>(p.d3d12, "D3D12CreateDevice");
+        // Capability probe (ppDevice == nullptr) is passed straight through.
+        HRESULT probe = create ? create(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr) : E_FAIL;
+        EXPECT(probe == S_FALSE || FAILED(probe), "probe returned 0x%08lX", probe);
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) { UseDevice(dev); dev->Release(); }
+        EXPECT(LogHas(L"d3d12", "phase 1 pass-through. profile=smoke level=1"), "startup line missing");
+        EXPECT(LogHas(L"d3d12", "D3D12CreateDevice(minFL=0xB000, probe=0) -> 0x00000000 S_OK"), "create line missing");
+        EXPECT(LogHas(L"d3d12", "DRED enabled"), "DRED was not enabled");
+        EXPECT(LogHas(L"dxgi", "adapter 0:"), "adapter not logged");
+        EXPECT(ReadAll(LogDir() + L"d3d12.breadcrumbs").substr(0, 8) == "GWCRUMB1", "breadcrumb file missing");
+        EXPECT(!Exists(LogDir() + L"device-removed.marker"), "marker written without a removal");
+    }};
+
+    s["d3d12_device_removed"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (!dev) return;
+        ID3D12Device5* dev5 = nullptr;
+        EXPECT(SUCCEEDED(dev->QueryInterface(__uuidof(ID3D12Device5), reinterpret_cast<void**>(&dev5))), "no ID3D12Device5");
+        if (dev5) {
+            dev5->RemoveDevice();  // simulated GPU reset
+            EXPECT(WaitForFile(LogDir() + L"device-removed.marker", 10000), "no device-removed.marker after RemoveDevice");
+            Sleep(500);  // let the callback finish writing the DRED lines
+            std::string marker = ReadAll(LogDir() + L"device-removed.marker");
+            EXPECT(marker.find("api=d3d12") != std::string::npos, "marker content: %s", marker.c_str());
+            EXPECT(LogHas(L"d3d12", "DEVICE REMOVED: reason 0x"), "removal not logged");
+            EXPECT(LogHas(L"d3d12", "DRED"), "no DRED output after removal");
+            dev5->Release();
+        }
+        dev->Release();
+    }};
+
+    s["d3d11_passthrough"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        using PFN = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT,
+                                     UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+        auto create = p.Get<PFN>(p.d3d11, "D3D11CreateDevice");
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        D3D_FEATURE_LEVEL fl = {};
+        HRESULT hr = create ? create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, &fl, &ctx) : E_FAIL;
+        EXPECT(SUCCEEDED(hr) && dev && ctx, "D3D11CreateDevice(WARP) failed: 0x%08lX", hr);
+        if (ctx) { ctx->Flush(); ctx->Release(); }
+        if (dev) dev->Release();
+        EXPECT(LogHas(L"d3d11", "D3D11CreateDevice(driverType=5"), "create not logged");
+    }};
+
+    s["noncritical_calls"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        using PFN_Void = HRESULT(WINAPI*)();
+        using PFN_Exp = HRESULT(WINAPI*)(UINT, const IID*, void*, UINT*);
+        using PFN_Dbg = HRESULT(WINAPI*)(REFIID, void**);
+        auto declare = p.Get<PFN_Void>(p.dxgi, "DXGIDeclareAdapterRemovalSupport");
+        HRESULT hr = declare ? declare() : E_FAIL;
+        EXPECT(hr == S_OK || hr == static_cast<HRESULT>(0x887A0036) /* DXGI_ERROR_ALREADY_EXISTS */, "DeclareAdapterRemovalSupport 0x%08lX", hr);
+        auto exp = p.Get<PFN_Exp>(p.d3d12, "D3D12EnableExperimentalFeatures");
+        if (exp) exp(0, nullptr, nullptr, nullptr);  // any answer is fine; must not crash
+        auto dbg = p.Get<PFN_Dbg>(p.d3d12, "D3D12GetDebugInterface");
+        void* d = nullptr;
+        hr = dbg ? dbg(__uuidof(ID3D12Debug), &d) : E_FAIL;
+        EXPECT(SUCCEEDED(hr) || hr == E_NOINTERFACE, "GetDebugInterface 0x%08lX", hr);
+        if (d) static_cast<IUnknown*>(d)->Release();
+        ID3D12Device* dev = CreateD3D12(p);  // still usable afterwards
+        if (dev) dev->Release();
+    }};
+
+    s["fault_in_noncritical_call_keeps_game_running"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        using PFN_Exp = HRESULT(WINAPI*)(UINT, const IID*, void*, UINT*);
+        auto exp = p.Get<PFN_Exp>(p.d3d12, "D3D12EnableExperimentalFeatures");
+        HRESULT hr = exp ? exp(0, nullptr, nullptr, nullptr) : S_OK;
+        EXPECT(hr == E_NOINTERFACE, "expected the policy fallback E_NOINTERFACE, got 0x%08lX", hr);
+        EXPECT(LogHas(L"d3d12", "isn't needed to play, so the game got E_NOINTERFACE and keeps running"), "fault not logged");
+        EXPECT(ReadAll(LogDir() + L"wrapper-caught.marker").find("critical=0") != std::string::npos, "no caught marker");
+        ID3D12Device* dev = CreateD3D12(p);  // the process is still healthy
+        if (dev) { UseDevice(dev); dev->Release(); }
+    }, "D3D12EnableExperimentalFeatures"};
+
+    s["fault_in_device_creation_returns_error"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        IDXGIAdapter* warp = WarpAdapter(p);
+        auto create = p.Get<PFN_D3D12CreateDevice>(p.d3d12, "D3D12CreateDevice");
+        void* dev = reinterpret_cast<void*>(0x1);  // must be cleared
+        HRESULT hr = create ? create(warp, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), &dev) : S_OK;
+        EXPECT(hr == static_cast<HRESULT>(0x887A0004), "expected DXGI_ERROR_UNSUPPORTED, got 0x%08lX", hr);
+        EXPECT(dev == nullptr, "device pointer not cleared after a caught fault");
+        EXPECT(LogHas(L"d3d12", "instead of letting it crash"), "fault not logged");
+        EXPECT(ReadAll(LogDir() + L"wrapper-caught.marker").find("critical=1") != std::string::npos, "no caught marker");
+        if (warp) warp->Release();
+    }, "D3D12CreateDevice"};
+
+    s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) { UseDevice(dev); dev->Release(); }
+        EXPECT(LogHas(L"d3d12", "config: 'level' should be a whole number"), "config warning not logged");
+        EXPECT(LogHas(L"d3d12", "DRED enabled"), "default dred=true not applied");
+    }};
+
+    s["no_config_uses_defaults"] = {nullptr, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) dev->Release();
+        EXPECT(LogHas(L"d3d12", "config: no gpuwrap.json"), "missing-config note not logged");
+    }};
+
+    s["logging_off"] = {R"({"log": false, "breadcrumbs": false})", [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) dev->Release();
+        EXPECT(!Exists(LogDir() + L"d3d12.log"), "log written although log=false");
+        EXPECT(!Exists(LogDir() + L"d3d12.breadcrumbs"), "breadcrumbs written although breadcrumbs=false");
+    }};
+
+    s["unwritable_log_folder_is_harmless"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) { UseDevice(dev); dev->Release(); }
+        // Nothing to check in the log: the point is that the game still got its device.
+    }, nullptr, true};
+
+    return s;
+}
+
+// ------------------------------------------------------------------- driver --
+int RunChild(const std::string& name, const std::wstring& gameDir) {
+    auto all = Scenarios();
+    auto it = all.find(name);
+    if (it == all.end()) {
+        std::printf("unknown scenario %s\n", name.c_str());
+        return 2;
+    }
+    Proxies p;
+    if (p.Load(gameDir)) it->second.run(p, gameDir);
+    return g_failures == 0 ? 0 : 1;
+}
+
+bool CopyProxies(const std::wstring& from, const std::wstring& to) {
+    for (const wchar_t* dll : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll"})
+        if (!CopyFileW((from + L"\\" + dll).c_str(), (to + L"\\" + dll).c_str(), FALSE)) {
+            std::printf("could not copy %ls from %ls (error %lu)\n", dll, from.c_str(), GetLastError());
+            return false;
+        }
+    return true;
+}
+
+int RunParent(const std::wstring& dllDir, const char* only) {
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    wchar_t tempBuf[MAX_PATH];
+    GetTempPathW(MAX_PATH, tempBuf);
+    int failed = 0, run = 0;
+    for (auto& [name, sc] : Scenarios()) {
+        if (only && name != only) continue;
+        ++run;
+        std::wstring wname(name.begin(), name.end());
+        std::wstring root = std::wstring(tempBuf) + L"gw-smoke-" + wname + L"-" + std::to_wstring(GetCurrentProcessId());
+        std::wstring game = root + L"\\game", appdata = root + L"\\appdata";
+        CreateDirectoryW(root.c_str(), nullptr);
+        CreateDirectoryW(game.c_str(), nullptr);
+        CreateDirectoryW(appdata.c_str(), nullptr);
+        if (!CopyProxies(dllDir, game)) return 1;
+        if (sc.config) WriteAll(game + L"\\gpuwrap.json", sc.config);
+
+        // Child environment: our own LOCALAPPDATA (and TEMP for the fallback path).
+        std::wstring logRoot = appdata;
+        if (sc.unwritableLogs) {
+            logRoot = root + L"\\not-a-folder";
+            WriteAll(logRoot, "x");  // a file where the log folder should go
+        }
+        SetEnvironmentVariableW(L"LOCALAPPDATA", logRoot.c_str());
+        SetEnvironmentVariableW(L"TEMP", sc.unwritableLogs ? logRoot.c_str() : appdata.c_str());
+        SetEnvironmentVariableW(L"TMP", sc.unwritableLogs ? logRoot.c_str() : appdata.c_str());
+        SetEnvironmentVariableA("GW_TEST_FAULT", sc.faultExport);  // nullptr removes it
+
+        std::wstring cmd = L"\"" + std::wstring(self) + L"\" --child " + wname + L" \"" + game + L"\"";
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {};
+        std::printf("[%s]\n", name.c_str());
+        std::fflush(stdout);
+        DWORD code = 99;
+        if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            if (WaitForSingleObject(pi.hProcess, 120000) == WAIT_TIMEOUT) {
+                TerminateProcess(pi.hProcess, 98);
+                std::printf("    FAILED: timed out\n");
+            }
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        } else {
+            std::printf("    FAILED: could not start child (error %lu)\n", GetLastError());
+        }
+        if (code != 0) {
+            ++failed;
+            std::printf("  FAIL %s (exit 0x%08lX)\n", name.c_str(), code);
+            // Show the proxy logs to make the CI failure self-explaining.
+            for (const wchar_t* m : {L"d3d12", L"d3d11", L"dxgi"}) {
+                std::string log = ReadAll(appdata + L"\\GameFixer\\logs\\wrapper_smoke_tests\\" + m + L".log");
+                if (!log.empty()) std::printf("  --- %ls.log ---\n%s\n", m, log.c_str());
+            }
+        } else {
+            std::printf("  ok   %s\n", name.c_str());
+        }
+    }
+    std::printf("%d scenario(s), %d failed\n", run, failed);
+    return failed == 0 && run > 0 ? 0 : 1;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc >= 4 && std::wstring(argv[1]) == L"--child") {
+        std::wstring n = argv[2];
+        return RunChild(std::string(n.begin(), n.end()), argv[3]);
+    }
+    if (argc < 2) {
+        std::printf("usage: wrapper_smoke_tests <folder with built proxy DLLs> [scenario]\n");
+        return 2;
+    }
+    std::string only;
+    if (argc >= 3) { std::wstring o = argv[2]; only.assign(o.begin(), o.end()); }
+    return RunParent(argv[1], only.empty() ? nullptr : only.c_str());
+}

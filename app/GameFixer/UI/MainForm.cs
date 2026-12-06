@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using GameFixer.Fixing;
+using GameFixer.Platform;
+using GameFixer.Windows;
 
 namespace GameFixer.UI;
 
@@ -10,14 +12,24 @@ namespace GameFixer.UI;
 /// </summary>
 public sealed class MainForm : Form
 {
-    private readonly GameFixService _service = new();
+    private readonly GameFixService _service;
+    private readonly AppLayout _layout;
+    private readonly ISystem _system;
+    private readonly SystemTweaks _tweaks;
+    private readonly CrashDetector _detector;
     private readonly FlowLayoutPanel _list;
     private readonly Label _status;
     private readonly Button _undoButton, _reportButton, _gpuButton;
     private bool _busy;
 
-    public MainForm()
+    public MainForm(AppLayout layout, ISystem system)
     {
+        _layout = layout;
+        _system = system;
+        _service = new GameFixService(layout, system);
+        _tweaks = new SystemTweaks(layout, system, new WindowsMachineRegistry());
+        _detector = new CrashDetector(layout, system, Path.GetTempPath(),
+                                      Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         Text = "Game Fixer";
         Font = new Font("Segoe UI", 12f);
         ClientSize = new Size(820, 640);
@@ -57,18 +69,18 @@ public sealed class MainForm : Form
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.AddRange(new Control[] { _gpuButton, _reportButton, _undoButton });
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1 };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(title);
-        layout.Controls.Add(subtitle);
-        layout.Controls.Add(_list);
-        layout.Controls.Add(_status);
-        layout.Controls.Add(buttons);
-        Controls.Add(layout);
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1 };
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(title);
+        grid.Controls.Add(subtitle);
+        grid.Controls.Add(_list);
+        grid.Controls.Add(_status);
+        grid.Controls.Add(buttons);
+        Controls.Add(grid);
 
         Shown += async (_, _) => await RunBusy("Looking for your games...", FirstLoad);
     }
@@ -82,26 +94,29 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------ actions --
 
-    private void FirstLoad()
+    private Outcome FirstLoad()
     {
-        var needSteam = _service.Refresh();
-        if (needSteam.Count > 0) ApplyLaunchOptions(needSteam);
+        var (outcome, needSteam) = _service.Refresh();
+        if (needSteam.Count > 0) outcome.Merge(ApplyLaunchOptions(needSteam));
+        return outcome;
     }
 
     /// <summary>Launch options only change with Steam closed; explain before closing it.</summary>
-    private void ApplyLaunchOptions(List<GameInfo> games)
+    private Outcome ApplyLaunchOptions(List<GameInfo> games)
     {
-        if (Steam.SteamLibrary.IsSteamRunning())
+        if (_system.IsSteamRunning())
         {
             var names = string.Join(", ", games.Select(g => g.Name));
             var answer = (DialogResult)Invoke(() => MessageBox.Show(this,
                 $"To finish fixing {names}, Steam needs to close and reopen. This takes a few seconds.\n\nDo it now?",
                 "Game Fixer", MessageBoxButtons.OKCancel, MessageBoxIcon.Information));
-            if (answer != DialogResult.OK) return;
+            if (answer != DialogResult.OK)
+            {
+                AppLog.Info("ui", "player postponed the Steam restart");
+                return Outcome.Success();
+            }
         }
-        if (!_service.WithSteamClosed(() => _service.SyncLaunchOptions(games)))
-            Invoke(() => MessageBox.Show(this, "Steam didn't close, so the fix isn't finished. Close Steam yourself and open Game Fixer again.",
-                                         "Game Fixer", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+        return _service.ApplyLaunchOptions(games);
     }
 
     private async void OnToggle(GameInfo g, bool on)
@@ -109,9 +124,10 @@ public sealed class MainForm : Form
         if (_busy) return;
         await RunBusy(on ? $"Fixing {g.Name}..." : $"Putting {g.Name} back...", () =>
         {
-            if (on) _service.Enable(g, Math.Max(1, _service.State.For(g.AppId).Level), byUser: true);
-            else _service.Disable(g, byUser: true);
-            if (_service.LaunchOptionsOutOfDate(g)) ApplyLaunchOptions(new() { g });
+            var o = on ? _service.Enable(g, Math.Max(1, _service.State.For(g.AppId).Level), byUser: true)
+                       : _service.Disable(g, byUser: true);
+            if (_service.LaunchOptionsOutOfDate(g)) o.Merge(ApplyLaunchOptions(new() { g }));
+            return o;
         });
     }
 
@@ -119,8 +135,9 @@ public sealed class MainForm : Form
     {
         await RunBusy($"Trying a stronger fix for {g.Name}...", () =>
         {
-            _service.Escalate(g, "user asked for a stronger fix");
-            if (_service.LaunchOptionsOutOfDate(g)) ApplyLaunchOptions(new() { g });
+            var o = _service.Escalate(g, "player asked for a stronger fix");
+            if (_service.LaunchOptionsOutOfDate(g)) o.Merge(ApplyLaunchOptions(new() { g }));
+            return o;
         });
     }
 
@@ -131,8 +148,14 @@ public sealed class MainForm : Form
             "Windows will ask for permission, and the PC needs a restart afterwards.\n\nContinue?",
             "Game Fixer", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
         if (ok != DialogResult.OK) return;
-        if (SystemTweaks.RunElevated("--apply-system"))
-            MessageBox.Show(this, "Done. Restart the PC when you're ready.", "Game Fixer");
+        var code = WindowsSystem.RunElevated("--apply-system");
+        var text = code switch
+        {
+            0 => "Done. Restart the PC when you're ready.",
+            null => "Nothing was changed, because Windows permission wasn't given.",
+            _ => UserText.For(Problem.RegistryError, ""),
+        };
+        MessageBox.Show(this, text, "Game Fixer");
         RefreshRows();
     }
 
@@ -142,34 +165,49 @@ public sealed class MainForm : Form
             "This removes every change Game Fixer made and puts your games back the way they were.\n\nContinue?",
             "Game Fixer", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
         if (ok != DialogResult.OK) return;
-        int failures = 0;
-        await RunBusy("Undoing everything...", () => failures = _service.UndoEverything(restartSteam: true));
-        bool systemUndone = !SystemTweaks.IsApplied() || SystemTweaks.RunElevated("--undo-system");
+        Outcome result = new();
+        await RunBusy("Undoing everything...", () => result = _service.UndoEverything(restartSteam: true), showProblems: false);
+        bool systemUndone = !_tweaks.IsApplied() || WindowsSystem.RunElevated("--undo-system") == 0;
+        if (!systemUndone) result.Add(Problem.UndoIncomplete, "", "GPU timeout values not restored (elevation refused or failed)");
         MessageBox.Show(this,
-            failures == 0 && systemUndone
-                ? "Everything is back the way it was." + (systemUndone ? " Restart the PC to finish." : "")
-                : "Most changes were undone, but a few could not be. Close all games and press \"Undo everything\" again.",
+            result.Ok ? "Everything is back the way it was. Restart the PC to finish." : result.UserSummary,
             "Game Fixer");
     }
 
     private async void OnReport(object? sender, EventArgs e)
     {
-        string path = "";
-        await RunBusy("Saving a report...", () => path = ReportBuilder.Build(_service));
+        string? path = null;
+        await RunBusy("Saving a report...", () =>
+        {
+            try
+            {
+                path = ReportBuilder.Build(_service, _layout, _tweaks, _detector, _system,
+                                           Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                return Outcome.Success();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new Outcome().Add(Problem.ReportFailed, "", "could not write the report zip", ex);
+            }
+        });
+        if (path == null) return;
         MessageBox.Show(this, $"Saved to your Desktop as {Path.GetFileName(path)}.\nSend that file to whoever set up Game Fixer.", "Game Fixer");
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { AppLog.Warn("ui", "could not open Explorer", ex); }
     }
 
-    private async Task RunBusy(string message, Action work)
+    /// <summary>Runs work off the UI thread, then shows the player any problems in plain words.</summary>
+    private async Task RunBusy(string message, Func<Outcome> work, bool showProblems = true)
     {
         _busy = true;
         UseWaitCursor = true;
         _status.Text = message;
         SetButtonsEnabled(false);
-        try { await Task.Run(work); }
+        Outcome? outcome = null;
+        try { outcome = await Task.Run(work); }
         catch (Exception ex)
         {
-            AppLog.Write($"UI action failed: {ex}");
+            AppLog.Error("ui", $"'{message}' failed unexpectedly", ex);
             MessageBox.Show(this, "Something went wrong. Press \"Save a report\" and send it to whoever set up Game Fixer.", "Game Fixer");
         }
         finally
@@ -179,6 +217,9 @@ public sealed class MainForm : Form
             SetButtonsEnabled(true);
             RefreshRows();
         }
+        if (showProblems && outcome != null && outcome.Issues.Count > 0)
+            MessageBox.Show(this, outcome.UserSummary, "Game Fixer",
+                            MessageBoxButtons.OK, outcome.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
     private void SetButtonsEnabled(bool on)
@@ -191,7 +232,7 @@ public sealed class MainForm : Form
 
     private void RefreshRows()
     {
-        _service.Reload();
+        _service.Reload();  // games list is kept; state may have been changed by the watcher
         _list.SuspendLayout();
         _list.Controls.Clear();
         if (_service.SteamDir == null)
@@ -201,7 +242,7 @@ public sealed class MainForm : Form
         foreach (var g in _service.Games.Where(g => g.ExePath != null)) _list.Controls.Add(MakeRow(g));
         _list.ResumeLayout();
 
-        _gpuButton.Visible = !SystemTweaks.IsApplied();
+        _gpuButton.Visible = !_tweaks.IsApplied();
         var crashed = _service.Games.Count(g => _service.State.For(g.AppId).Unsupported);
         _status.Text = crashed > 0
             ? $"{crashed} game(s) still crash after every fix. Press \"Save a report\"."

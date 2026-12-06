@@ -5,6 +5,11 @@
 #include <string.h>
 #include <wchar.h>
 
+#include <string>
+#include <vector>
+
+#include "../core/crumbs.h"
+
 extern "C" IMAGE_DOS_HEADER __ImageBase;  // this proxy DLL
 
 namespace gw {
@@ -13,10 +18,11 @@ namespace {
 // ---------------------------------------------------------------- paths ----
 wchar_t g_logDir[MAX_PATH] = L"";
 wchar_t g_exeName[MAX_PATH] = L"unknown";
+bool g_logDirOk = false;
 INIT_ONCE g_pathsOnce = INIT_ONCE_STATIC_INIT;
 
-void CreateDirs(const wchar_t* path) {
-    // Create every component of `path` (which ends with a backslash).
+// Creates every component of `path` (ending with a backslash). Returns true if it exists afterwards.
+bool CreateDirs(const wchar_t* path) {
     wchar_t buf[MAX_PATH];
     wcsncpy_s(buf, path, _TRUNCATE);
     for (wchar_t* p = buf + 3; *p; ++p) {  // skip "C:\"
@@ -26,6 +32,14 @@ void CreateDirs(const wchar_t* path) {
             *p = L'\\';
         }
     }
+    DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool TryLogRoot(const wchar_t* root) {
+    if (!root || !*root) return false;
+    _snwprintf_s(g_logDir, _TRUNCATE, L"%s\\GameFixer\\logs\\%s\\", root, g_exeName);
+    return CreateDirs(g_logDir);
 }
 
 BOOL CALLBACK InitPaths(PINIT_ONCE, PVOID, PVOID*) {
@@ -37,15 +51,18 @@ BOOL CALLBACK InitPaths(PINIT_ONCE, PVOID, PVOID*) {
         wchar_t* dot = wcsrchr(g_exeName, L'.');
         if (dot) *dot = 0;
     }
-    wchar_t local[MAX_PATH];
+    wchar_t local[MAX_PATH] = L"";
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) {
-        GetTempPathW(MAX_PATH, local);
-        size_t len = wcslen(local);
-        if (len && local[len - 1] == L'\\') local[len - 1] = 0;
+    if (n == 0 || n >= MAX_PATH) local[0] = 0;
+    g_logDirOk = TryLogRoot(local);
+    if (!g_logDirOk) {
+        // %LOCALAPPDATA% missing or not writable: fall back to %TEMP%, so we still
+        // have a log. If that fails too, logging is simply off; the game is unaffected.
+        wchar_t temp[MAX_PATH] = L"";
+        DWORD t = GetTempPathW(MAX_PATH, temp);
+        if (t && t < MAX_PATH && temp[t - 1] == L'\\') temp[t - 1] = 0;
+        g_logDirOk = TryLogRoot(temp);
     }
-    _snwprintf_s(g_logDir, _TRUNCATE, L"%s\\GameFixer\\logs\\%s\\", local, g_exeName);
-    CreateDirs(g_logDir);
     return TRUE;
 }
 
@@ -53,64 +70,38 @@ void EnsurePaths() { InitOnceExecuteOnce(&g_pathsOnce, InitPaths, nullptr, nullp
 
 // --------------------------------------------------------------- config ----
 Config g_config;
+std::vector<std::string>* g_configNotes = nullptr;  // logged once logging is up
 INIT_ONCE g_configOnce = INIT_ONCE_STATIC_INIT;
 
-// Tiny reader for the flat keys we need. It looks for "key" : value anywhere
-// in the file, so nested sections written for later phases are ignored.
-// [untested on real profiles beyond the bundled ones]
-const char* FindValue(const char* json, const char* key) {
-    char pat[80];
-    _snprintf_s(pat, _TRUNCATE, "\"%s\"", key);
-    const char* p = strstr(json, pat);
-    if (!p) return nullptr;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-    if (*p != ':') return nullptr;
-    ++p;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-    return p;
-}
-void ReadBool(const char* json, const char* key, bool* out) {
-    const char* v = FindValue(json, key);
-    if (!v) return;
-    if (!strncmp(v, "true", 4)) *out = true;
-    else if (!strncmp(v, "false", 5)) *out = false;
-}
-void ReadInt(const char* json, const char* key, int* out) {
-    const char* v = FindValue(json, key);
-    if (v && (*v == '-' || (*v >= '0' && *v <= '9'))) *out = atoi(v);
-}
-void ReadString(const char* json, const char* key, char* out, size_t cap) {
-    const char* v = FindValue(json, key);
-    if (!v || *v != '"') return;
-    ++v;
-    size_t i = 0;
-    while (*v && *v != '"' && i + 1 < cap) out[i++] = *v++;
-    out[i] = 0;
-}
-
 BOOL CALLBACK InitConfig(PINIT_ONCE, PVOID, PVOID*) {
+    g_configNotes = new std::vector<std::string>();
     wchar_t path[MAX_PATH];
     DWORD n = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
-    if (!n || n >= MAX_PATH) return TRUE;
-    wchar_t* slash = wcsrchr(path, L'\\');
-    if (!slash) return TRUE;
+    wchar_t* slash = (n && n < MAX_PATH) ? wcsrchr(path, L'\\') : nullptr;
+    if (!slash) {
+        g_configNotes->push_back("could not find the proxy's own folder; using default settings");
+        return TRUE;
+    }
     wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"gpuwrap.json");
 
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return TRUE;
-    char buf[16 * 1024];
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        g_configNotes->push_back(err == ERROR_FILE_NOT_FOUND
+                                     ? "no gpuwrap.json next to the proxy; using default settings"
+                                     : "gpuwrap.json could not be opened (error " + std::to_string(err) + "); using default settings");
+        return TRUE;
+    }
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    std::string text(static_cast<size_t>(size.QuadPart < (LONGLONG)kMaxConfigBytes ? size.QuadPart : kMaxConfigBytes), '\0');
     DWORD got = 0;
-    ReadFile(f, buf, sizeof(buf) - 1, &got, nullptr);
+    if (!text.empty()) ReadFile(f, &text[0], static_cast<DWORD>(text.size()), &got, nullptr);
     CloseHandle(f);
-    buf[got] = 0;
-
-    ReadBool(buf, "log", &g_config.log);
-    ReadBool(buf, "breadcrumbs", &g_config.breadcrumbs);
-    ReadBool(buf, "dred", &g_config.dred);
-    ReadBool(buf, "watchDeviceRemoved", &g_config.watchDeviceRemoved);
-    ReadInt(buf, "level", &g_config.level);
-    ReadString(buf, "profile", g_config.profile, sizeof(g_config.profile));
+    text.resize(got);
+    if (size.QuadPart > (LONGLONG)kMaxConfigBytes)
+        g_configNotes->push_back("gpuwrap.json is larger than " + std::to_string(kMaxConfigBytes) + " bytes; only the start was read");
+    ParseConfig(text, &g_config, g_configNotes);
     return TRUE;
 }
 
@@ -119,62 +110,54 @@ SRWLOCK g_logLock = SRWLOCK_INIT;
 HANDLE g_logFile = INVALID_HANDLE_VALUE;
 bool g_logOpened = false;
 
+void WriteRaw(const char* text);
+
 void OpenLogLocked() {
     if (g_logOpened) return;
     g_logOpened = true;
     EnsurePaths();
+    if (!g_logDirOk) return;
     wchar_t path[MAX_PATH], old[MAX_PATH];
     _snwprintf_s(path, _TRUNCATE, L"%s%S.log", g_logDir, ModuleTag());
     _snwprintf_s(old, _TRUNCATE, L"%s%S.previous.log", g_logDir, ModuleTag());
-    // Keep the previous session's log: after a crash the user relaunches,
+    // Keep the previous session's log: after a crash the player relaunches,
     // and that relaunch must not wipe the log we need.
     MoveFileExW(path, old, MOVEFILE_REPLACE_EXISTING);
-    g_logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    g_logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
 void WriteLine(const char* text) {
     AcquireSRWLockExclusive(&g_logLock);
+    bool first = !g_logOpened;
     OpenLogLocked();
     if (g_logFile != INVALID_HANDLE_VALUE) {
-        SYSTEMTIME st;
-        GetLocalTime(&st);
-        char prefix[64];
-        int n = _snprintf_s(prefix, _TRUNCATE, "%02u:%02u:%02u.%03u [%5lu] ", st.wHour, st.wMinute,
-                            st.wSecond, st.wMilliseconds, GetCurrentThreadId());
-        DWORD w;
-        WriteFile(g_logFile, prefix, (DWORD)n, &w, nullptr);
-        WriteFile(g_logFile, text, (DWORD)strlen(text), &w, nullptr);
-        WriteFile(g_logFile, "\r\n", 2, &w, nullptr);
-        // No FlushFileBuffers: WriteFile already reaches the OS cache, which
-        // survives a game crash. Only a full OS crash loses the tail.
+        if (first && g_configNotes) {
+            // Config problems found before the log existed.
+            for (const auto& note : *g_configNotes) {
+                std::string line = "config: " + note;
+                WriteRaw(line.c_str());
+            }
+        }
+        WriteRaw(text);
     }
     ReleaseSRWLockExclusive(&g_logLock);
 }
 
-// ----------------------------------------------------------- breadcrumbs ---
-#pragma pack(push, 8)
-struct CrumbEntry {         // 64 bytes
-    int64_t  qpc;
-    uint32_t threadId;
-    uint32_t id;
-    uint64_t a;
-    uint64_t b;
-    char     text[32];
-};
-struct CrumbHeader {        // 64 bytes
-    char     magic[8];      // "GWCRUMB1"
-    uint32_t entrySize;
-    uint32_t capacity;
-    int64_t  qpcFrequency;
-    volatile LONG64 next;   // total entries written; slot = next % capacity
-    uint32_t pid;
-    char     module[28];
-};
-#pragma pack(pop)
-static_assert(sizeof(CrumbEntry) == 64, "breadcrumb entry layout");
-static_assert(sizeof(CrumbHeader) == 64, "breadcrumb header layout");
+void WriteRaw(const char* text) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char prefix[64];
+    int n = _snprintf_s(prefix, _TRUNCATE, "%02u:%02u:%02u.%03u [%5lu] ", st.wHour, st.wMinute, st.wSecond,
+                        st.wMilliseconds, GetCurrentThreadId());
+    DWORD w;
+    WriteFile(g_logFile, prefix, (DWORD)(n > 0 ? n : 0), &w, nullptr);
+    WriteFile(g_logFile, text, (DWORD)strlen(text), &w, nullptr);
+    WriteFile(g_logFile, "\r\n", 2, &w, nullptr);
+    // No FlushFileBuffers: WriteFile already reaches the OS cache, which
+    // survives a game crash. Only a full OS crash loses the tail.
+}
 
+// ----------------------------------------------------------- breadcrumbs ---
 constexpr uint32_t kCrumbCapacity = 4096;
 CrumbHeader* g_crumbs = nullptr;
 INIT_ONCE g_crumbOnce = INIT_ONCE_STATIC_INIT;
@@ -182,31 +165,59 @@ INIT_ONCE g_crumbOnce = INIT_ONCE_STATIC_INIT;
 BOOL CALLBACK InitCrumbs(PINIT_ONCE, PVOID, PVOID*) {
     if (!GetConfig().breadcrumbs) return TRUE;
     EnsurePaths();
+    if (!g_logDirOk) return TRUE;
     wchar_t path[MAX_PATH];
     _snwprintf_s(path, _TRUNCATE, L"%s%S.breadcrumbs", g_logDir, ModuleTag());
-    const DWORD size = sizeof(CrumbHeader) + kCrumbCapacity * sizeof(CrumbEntry);
-    HANDLE f = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return TRUE;
+    const DWORD size = static_cast<DWORD>(CrumbBytes(kCrumbCapacity));
+    HANDLE f = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        Log("breadcrumbs off: could not create %S (error %lu)", path, GetLastError());
+        return TRUE;
+    }
     HANDLE map = CreateFileMappingW(f, nullptr, PAGE_READWRITE, 0, size, nullptr);
     CloseHandle(f);
-    if (!map) return TRUE;
-    void* view = MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, size);
-    CloseHandle(map);
-    if (!view) return TRUE;
-    auto* h = static_cast<CrumbHeader*>(view);
-    memcpy(h->magic, "GWCRUMB1", 8);
-    h->entrySize = sizeof(CrumbEntry);
-    h->capacity = kCrumbCapacity;
+    void* view = map ? MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, size) : nullptr;
+    if (map) CloseHandle(map);
+    if (!view) {
+        Log("breadcrumbs off: could not map the file (error %lu)", GetLastError());
+        return TRUE;
+    }
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
-    h->qpcFrequency = fq.QuadPart;
-    h->next = 0;
-    h->pid = GetCurrentProcessId();
-    strncpy_s(h->module, ModuleTag(), _TRUNCATE);
-    g_crumbs = h;
+    g_crumbs = CrumbInit(view, size, kCrumbCapacity, fq.QuadPart, GetCurrentProcessId(), ModuleTag());
     return TRUE;
 }
+
+#if defined(_MSC_VER)
+// Only hardware faults. C++ exceptions belong to the game's own handlers, and
+// a caught stack overflow leaves the thread without a guard page.
+int FaultFilter(unsigned long code, unsigned long* out) {
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION:
+        case EXCEPTION_IN_PAGE_ERROR:
+        case EXCEPTION_ILLEGAL_INSTRUCTION:
+        case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        case EXCEPTION_DATATYPE_MISALIGNMENT:
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+            *out = code;
+            return EXCEPTION_EXECUTE_HANDLER;
+        default:
+            return EXCEPTION_CONTINUE_SEARCH;
+    }
+}
+
+// No C++ objects with destructors in this function (required for __try).
+bool RunGuarded(GuardFn fn, void* ctx, unsigned long* code) {
+    __try {
+        fn(ctx);
+        return true;
+    } __except (FaultFilter(GetExceptionCode(), code)) {
+        return false;
+    }
+}
+#endif
 
 }  // namespace
 
@@ -226,18 +237,21 @@ HMODULE LoadRealDll(const wchar_t* fileName) {
     wchar_t path[MAX_PATH];
     _snwprintf_s(path, _TRUNCATE, L"\\\\.\\GLOBALROOT\\SystemRoot\\System32\\%s", fileName);
     HMODULE m = LoadLibraryExW(path, nullptr, 0);
+    DWORD firstError = m ? 0 : GetLastError();
     if (!m) {
-        // Fallback: plain System32 path. [untested which one Windows on ARM
-        // prefers inside an emulated x64 process; both should resolve to the
-        // ARM64X system binary]
+        // [untested which path Windows on ARM prefers inside an emulated x64
+        // process; both should resolve to the ARM64X system binary]
         wchar_t sys[MAX_PATH];
         UINT n = GetSystemDirectoryW(sys, MAX_PATH);
         if (n && n < MAX_PATH) {
             _snwprintf_s(path, _TRUNCATE, L"%s\\%s", sys, fileName);
             m = LoadLibraryExW(path, nullptr, 0);
+            if (m) Log("loaded real %S through the System32 path (GLOBALROOT path failed with error %lu)", fileName, firstError);
         }
     }
-    if (!m) LogW(L"FATAL: could not load real %s (error %lu)", fileName, GetLastError());
+    if (!m)
+        LogW(L"FATAL: could not load the real %s (errors %lu, %lu). DirectX calls through this proxy will fail; "
+             L"Game Fixer will turn the wrapper off for this game.", fileName, firstError, GetLastError());
     return m;
 }
 
@@ -266,6 +280,7 @@ void LogW(const wchar_t* fmt, ...) {
 
 void WriteMarker(const wchar_t* fileName, const char* text) {
     EnsurePaths();
+    if (!g_logDirOk) return;
     wchar_t path[MAX_PATH];
     _snwprintf_s(path, _TRUNCATE, L"%s%s", g_logDir, fileName);
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -278,37 +293,53 @@ void WriteMarker(const wchar_t* fileName, const char* text) {
 void Breadcrumb(Crumb id, uint64_t a, uint64_t b, const char* text) {
     InitOnceExecuteOnce(&g_crumbOnce, InitCrumbs, nullptr, nullptr);
     if (!g_crumbs) return;
-    LONG64 n = InterlockedIncrement64(&g_crumbs->next) - 1;
-    auto* e = reinterpret_cast<CrumbEntry*>(g_crumbs + 1) + (n % kCrumbCapacity);
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    e->qpc = t.QuadPart;
-    e->threadId = GetCurrentThreadId();
-    e->id = static_cast<uint32_t>(id);
-    e->a = a;
-    e->b = b;
-    if (text) strncpy_s(e->text, text, _TRUNCATE);
-    else e->text[0] = 0;
+    CrumbAppend(g_crumbs, t.QuadPart, GetCurrentThreadId(), static_cast<uint32_t>(id), a, b, text);
 }
 
-const char* HrName(HRESULT hr) {
-    switch ((uint32_t)hr) {
-        case 0x00000000: return "S_OK";
-        case 0x00000001: return "S_FALSE";
-        case 0x80004002: return "E_NOINTERFACE";
-        case 0x80004005: return "E_FAIL";
-        case 0x80070057: return "E_INVALIDARG";
-        case 0x8007000E: return "E_OUTOFMEMORY";
-        case 0x887A0001: return "DXGI_ERROR_INVALID_CALL";
-        case 0x887A0002: return "DXGI_ERROR_NOT_FOUND";
-        case 0x887A0004: return "DXGI_ERROR_UNSUPPORTED";
-        case 0x887A0005: return "DXGI_ERROR_DEVICE_REMOVED";
-        case 0x887A0006: return "DXGI_ERROR_DEVICE_HUNG";
-        case 0x887A0007: return "DXGI_ERROR_DEVICE_RESET";
-        case 0x887A0020: return "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
-        case 0x887A002B: return "DXGI_ERROR_SDK_COMPONENT_MISSING";
-        default: return "";
-    }
+bool Guarded(const char* what, GuardFn fn, void* ctx, unsigned long* exceptionCode) {
+#if defined(_MSC_VER)
+    unsigned long code = 0;
+    if (RunGuarded(fn, ctx, &code)) return true;
+    if (exceptionCode) *exceptionCode = code;
+    Log("CAUGHT hardware fault 0x%08lX in %s", code, what);
+    Breadcrumb(Crumb::CaughtFault, code, 0, what);
+    return false;
+#else
+    // Syntax-check builds (MinGW) have no SEH; run unguarded.
+    (void)what;
+    (void)exceptionCode;
+    fn(ctx);
+    return true;
+#endif
+}
+
+bool TestFaultRequested(const char* exportName) {
+    static char wanted[128] = "";
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, [](PINIT_ONCE, PVOID, PVOID*) -> BOOL {
+        DWORD n = GetEnvironmentVariableA("GW_TEST_FAULT", wanted, sizeof(wanted));
+        if (n == 0 || n >= sizeof(wanted)) wanted[0] = 0;
+        return TRUE;
+    }, nullptr, nullptr);
+    return wanted[0] && exportName && strcmp(wanted, exportName) == 0;
+}
+
+void RaiseTestFault() { RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr); }
+
+void NoteCaughtFault(const char* name, unsigned long code, bool critical, HRESULT returned) {
+    if (critical)
+        Log("%s crashed inside the graphics driver (fault 0x%08lX). Returned %s to the game instead of letting it "
+            "crash, so it can show an error or fall back to another graphics API. [untested: driver state may be "
+            "damaged after this]", name, code, HrName(static_cast<uint32_t>(returned)));
+    else
+        Log("%s crashed inside the graphics driver (fault 0x%08lX). This call isn't needed to play, so the game "
+            "got %s and keeps running.", name, code, HrName(static_cast<uint32_t>(returned)));
+    char marker[256];
+    _snprintf_s(marker, _TRUNCATE, "call=%s\r\nfault=0x%08lX\r\ncritical=%d\r\nreturned=0x%08lX\r\n", name, code,
+                critical ? 1 : 0, static_cast<unsigned long>(returned));
+    WriteMarker(L"wrapper-caught.marker", marker);
 }
 
 }  // namespace gw

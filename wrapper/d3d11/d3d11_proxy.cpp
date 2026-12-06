@@ -1,4 +1,6 @@
 // d3d11.dll proxy, phase 1: pass-through + device-removed logging.
+// Same rules as the d3d12 proxy: real calls go through gw::CallReal, our own
+// diagnostics through gw::Guard.
 #include <windows.h>
 #include <stdio.h>
 #include <d3d11_4.h>
@@ -24,8 +26,8 @@ BOOL CALLBACK Startup(PINIT_ONCE, PVOID, PVOID*) {
 }
 void EnsureStarted() { InitOnceExecuteOnce(&g_startOnce, Startup, nullptr, nullptr); }
 
-// Same trade-off as the d3d12 proxy: the watch keeps a reference to the
-// device so the callback can query it safely. [phase 1, untested]
+// The watch keeps a reference to the device so the callback can query it
+// safely; the device then lives until the game exits. [phase 1, untested]
 struct RemovalWatch {
     ID3D11Device4* device;
     HANDLE event;
@@ -35,33 +37,40 @@ struct RemovalWatch {
 
 VOID CALLBACK OnDeviceRemoved(PVOID ctx, BOOLEAN) {
     auto* w = static_cast<RemovalWatch*>(ctx);
-    HRESULT reason = w->device->GetDeviceRemovedReason();
-    gw::Log("DEVICE REMOVED: reason 0x%08lX %s", reason, gw::HrName(reason));
-    gw::Breadcrumb(gw::Crumb::DeviceRemoved, (uint32_t)reason, 11, "d3d11");
+    HRESULT reason = E_FAIL;
+    gw::Guard("GetDeviceRemovedReason", [&] { reason = w->device->GetDeviceRemovedReason(); });
+    uint32_t r = static_cast<uint32_t>(reason);
+    gw::Log("DEVICE REMOVED: reason 0x%08lX %s: %s", reason, gw::HrName(r), gw::HrMeaning(r));
+    gw::Breadcrumb(gw::Crumb::DeviceRemoved, r, 11, "d3d11");
     char marker[128];
     _snprintf_s(marker, _TRUNCATE, "api=d3d11\r\nreason=0x%08lX\r\n", reason);
     gw::WriteMarker(L"device-removed.marker", marker);
 }
 
-void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, ID3D11Device** device,
-                 D3D_FEATURE_LEVEL* gotLevel) {
-    D3D_FEATURE_LEVEL fl = gotLevel ? *gotLevel : (D3D_FEATURE_LEVEL)0;
-    gw::Log("%s(driverType=%d, flags=0x%X) -> 0x%08lX %s, FL=0x%X", fn, type, flags, hr,
-            gw::HrName(hr), fl);
-    gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, fl, fn);
-    if (FAILED(hr) || !device || !*device || !gw::GetConfig().watchDeviceRemoved) return;
-
+void WatchForRemoval(ID3D11Device* device) {
     ID3D11Device4* d4 = nullptr;
-    if (FAILED((*device)->QueryInterface(__uuidof(ID3D11Device4), reinterpret_cast<void**>(&d4)))) {
-        gw::Log("removal watch: ID3D11Device4 not available");
+    if (FAILED(device->QueryInterface(__uuidof(ID3D11Device4), reinterpret_cast<void**>(&d4)))) {
+        gw::Log("removal watch: ID3D11Device4 not available; GPU resets will only show in Windows' event log");
         return;
     }
     auto* w = new RemovalWatch{d4, CreateEventW(nullptr, FALSE, FALSE, nullptr), nullptr, 0};
     if (!w->event || FAILED(d4->RegisterDeviceRemovedEvent(w->event, &w->cookie)) ||
         !RegisterWaitForSingleObject(&w->wait, w->event, OnDeviceRemoved, w, INFINITE,
                                      WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION)) {
-        gw::Log("removal watch: could not register");
+        gw::Log("removal watch: could not register (error %lu); the game is unaffected", GetLastError());
     }
+}
+
+void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, ID3D11Device** device,
+                 D3D_FEATURE_LEVEL* gotLevel) {
+    D3D_FEATURE_LEVEL fl = (SUCCEEDED(hr) && gotLevel) ? *gotLevel : (D3D_FEATURE_LEVEL)0;
+    gw::Log("%s(driverType=%d, flags=0x%X) -> 0x%08lX %s, FL=0x%X", fn, type, flags, hr,
+            gw::HrName(static_cast<uint32_t>(hr)), fl);
+    gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, fl, fn);
+    if (FAILED(hr) || !device || !*device || !gw::GetConfig().watchDeviceRemoved) return;
+    ID3D11Device* d = *device;
+    if (!gw::Guard("device-removed watch", [&] { WatchForRemoval(d); }))
+        gw::Log("device-removed watch skipped; the game is unaffected");
 }
 
 }  // namespace
@@ -76,8 +85,10 @@ HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE ty
     using PFN = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
                                  UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDevice");
-    if (!real) return E_FAIL;
-    HRESULT hr = real(adapter, type, software, flags, levels, numLevels, sdk, device, gotLevel, context);
+    HRESULT hr = gw::CallReal(
+        "D3D11CreateDevice", real != nullptr,
+        [&] { return real(adapter, type, software, flags, levels, numLevels, sdk, device, gotLevel, context); },
+        {reinterpret_cast<void**>(device), reinterpret_cast<void**>(context)});
     AfterDevice(hr, "D3D11CreateDevice", type, flags, device, gotLevel);
     return hr;
 }
@@ -92,13 +103,19 @@ HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
                                  UINT, UINT, const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDeviceAndSwapChain");
-    if (!real) return E_FAIL;
-    HRESULT hr = real(adapter, type, software, flags, levels, numLevels, sdk, scDesc, swapChain, device,
-                      gotLevel, context);
     if (scDesc)
-        gw::Log("swapchain: %ux%u fmt=%d buffers=%u windowed=%d swapEffect=%d", scDesc->BufferDesc.Width,
-                scDesc->BufferDesc.Height, scDesc->BufferDesc.Format, scDesc->BufferCount,
-                scDesc->Windowed, scDesc->SwapEffect);
+        gw::Guard("log swapchain", [&] {
+            gw::Log("swapchain: %ux%u fmt=%d buffers=%u windowed=%d swapEffect=%d", scDesc->BufferDesc.Width,
+                    scDesc->BufferDesc.Height, scDesc->BufferDesc.Format, scDesc->BufferCount, scDesc->Windowed,
+                    scDesc->SwapEffect);
+        });
+    HRESULT hr = gw::CallReal(
+        "D3D11CreateDeviceAndSwapChain", real != nullptr,
+        [&] {
+            return real(adapter, type, software, flags, levels, numLevels, sdk, scDesc, swapChain, device,
+                        gotLevel, context);
+        },
+        {reinterpret_cast<void**>(swapChain), reinterpret_cast<void**>(device), reinterpret_cast<void**>(context)});
     AfterDevice(hr, "D3D11CreateDeviceAndSwapChain", type, flags, device, gotLevel);
     return hr;
 }
@@ -112,16 +129,18 @@ HRESULT WINAPI Proxy_D3D11On12CreateDevice(IUnknown* d3d12Device, UINT flags,
     using PFN = HRESULT(WINAPI*)(IUnknown*, UINT, const D3D_FEATURE_LEVEL*, UINT, IUnknown* const*, UINT,
                                  UINT, ID3D11Device**, ID3D11DeviceContext**, D3D_FEATURE_LEVEL*);
     static auto real = Real<PFN>("D3D11On12CreateDevice");
-    if (!real) return E_FAIL;
-    HRESULT hr = real(d3d12Device, flags, levels, numLevels, queues, numQueues, nodeMask, device, context,
-                      gotLevel);
-    gw::Log("D3D11On12CreateDevice -> 0x%08lX %s", hr, gw::HrName(hr));
+    HRESULT hr = gw::CallReal(
+        "D3D11On12CreateDevice", real != nullptr,
+        [&] { return real(d3d12Device, flags, levels, numLevels, queues, numQueues, nodeMask, device, context, gotLevel); },
+        {reinterpret_cast<void**>(device), reinterpret_cast<void**>(context)});
+    gw::Log("D3D11On12CreateDevice -> 0x%08lX %s", hr, gw::HrName(static_cast<uint32_t>(hr)));
     return hr;
 }
 
 }  // extern "C"
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
+    // Nothing that loads other DLLs may run here (loader lock).
     if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
     return TRUE;
 }

@@ -15,16 +15,19 @@ Design doc: [Crash-proofing GPU wrapper: design](https://claude.ai/artifact/H8dN
 
 | Path | What |
 |---|---|
-| `wrapper/common/` | Logging, breadcrumb ring buffer, `gpuwrap.json` reader, real-DLL loader |
+| `wrapper/core/` | Portable logic with no Windows headers: config parsing, per-export fault policy, DRED summary, breadcrumb format |
+| `wrapper/common/` | Windows side: logging, crash guards, real-DLL loader, device-removed marker |
 | `wrapper/{dxgi,d3d11,d3d12}/` | The three proxies. Only the documented exports have code; everything else is forwarded |
 | `wrapper/fallback/` | Export tables used when `tools/gen_exports.py` has not run (dev builds only) |
 | `tools/gen_exports.py` | Reads the real System32 DLLs and generates full export tables (forwarders keep original ordinals) |
 | `tools/check_dlls.py` | Post-build check: machine type and required exports |
 | `tools/read_breadcrumbs.py` | Prints a `*.breadcrumbs` file after a crash |
-| `app/GameFixer/` | The Game Fixer app (.NET 10 WinForms, self-contained win-arm64) |
+| `app/GameFixer.Core/` | All Game Fixer logic (Steam files, fix ladder, crash detection, undo, reports). Plain .NET 10, runs anywhere |
+| `app/GameFixer/` | The Windows app (.NET 10 WinForms, self-contained win-arm64): window, crash watcher, registry, Steam process |
 | `profiles/` | Per-game fix ladders. `peak.json` for PEAK; defaults for other Unity and non-Unity games |
 | `installer/GameFixer.iss` | Inno Setup script: one installer, one admin prompt |
-| `tests/GameFixer.Tests/` | Unit tests for the Steam file handling (run anywhere) |
+| `wrapper/tests/` | `core_tests.cpp` (runs anywhere) and `smoke_tests.cpp` (Windows: loads the built proxies with WARP) |
+| `tests/GameFixer.Tests/` | 122 unit tests for Game Fixer.Core (run anywhere) |
 | `.github/workflows/build.yml` | Builds everything on a `windows-11-arm` runner |
 
 ## Building
@@ -40,9 +43,12 @@ The `windows-11-arm` runner is free for public repositories; private repositorie
 The Mac can't build ARM64EC. What does work there:
 
 ```sh
-dotnet build app/GameFixer -c Release    # compile check only; it runs on Windows
-dotnet test tests/GameFixer.Tests        # Steam file handling tests
+dotnet test tests/GameFixer.Tests                              # Game Fixer logic, 122 tests
+dotnet build app/GameFixer -p:EnableWindowsTargeting=true      # compile check of the Windows app
+cmake -S . -B build-mac && cmake --build build-mac && ctest --test-dir build-mac   # wrapper core tests
 ```
+
+The wrapper smoke tests need Windows and run in CI.
 
 For a full local build, use a Windows 11 on ARM VM (Parallels or UTM) with the steps below.
 
@@ -96,6 +102,19 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 
 Level 1 installs the wrapper even though the design doc's ladder starts with launch options only. In phase 1 the wrapper only observes, and having its log from the first crash is what tells us which rule to write. **Levels 2-4 write rule flags into `gpuwrap.json` that the phase-1 wrapper ignores.** Until phase 2 lands, those levels change nothing but the log label.
 
+## Tests and how failures are handled
+
+**Wrapper.** Every export the proxies implement goes through one guard. If the real driver call (or our own logging) crashes, the guard catches it and the per-export policy in `wrapper/core/policy.cpp` decides what the game gets back:
+
+* *Critical* calls (creating the factory or device, serializing a root signature) return an error code with their out-pointers cleared. Games already handle "device creation failed", usually by trying another API.
+* *Non-critical* calls (debug layers, experimental features, `DeclareAdapterRemovalSupport`, deserializers) get a harmless "not supported" or `S_OK`, so the game keeps running.
+
+Each caught fault is logged (`CAUGHT ... in <export>`, the exception code and the fallback), recorded as a breadcrumb, and written to `wrapper-caught.marker`. If the real DLL can't load, the log says `FATAL:` and Game Fixer turns the wrapper off for that game.
+
+`wrapper_smoke_tests` checks these paths for real: pass-through for D3D11 and D3D12, a forced device removal, a crash injected into a non-critical call (the game must keep running), a crash in device creation (must return an error, not crash), bad or missing configs, logging off, and an unwritable log folder. The fault injection uses the `GW_TEST_FAULT` environment variable and is meant for tests only.
+
+**Game Fixer.** Every action returns an `Outcome`: a list of problems, each with a plain sentence for the player and a detailed line for `gamefixer.log`. The tests cover success paths and the failure paths: game running (files in use), no permission, full disk, Steam won't close, Steam files in an unknown format, damaged state or journal files, missing wrapper files, anti-cheat, another mod, ARM64 or 32-bit games, crash detection for every signal, and partial undo that can be retried.
+
 ## Where the logs go
 
 `%LOCALAPPDATA%\GameFixer\logs\<game exe>\`:
@@ -103,18 +122,26 @@ Level 1 installs the wrapper even though the design doc's ladder starts with lau
 * `d3d12.log`, `d3d11.log`, `dxgi.log` (plus `.previous.log` from the last run): adapter and driver version, device creation, Agility SDK use, and on a GPU reset the removal reason plus DRED output (which command list op was running, page-fault address and nearby allocations).
 * `*.breadcrumbs`: last 4096 events in a memory-mapped file. `python tools/read_breadcrumbs.py d3d12.breadcrumbs`.
 * `device-removed.marker`: written on a GPU reset; the crash watcher uses it.
+* `wrapper-caught.marker`: written when the wrapper caught a crash in a driver call and kept the game running.
+
+Game Fixer's own log is `%LOCALAPPDATA%\GameFixer\gamefixer.log`. "Save a report" zips all of this onto the Desktop.
 
 ## What is untested
 
 Everything below compiles only as far as noted; none of it has run on the Dev Kit.
 
 * **ARM64EC build**: the C++ has been syntax-checked with MinGW against current DirectX-Headers (x64), not compiled with MSVC for ARM64EC. The first CI run is the first real compile.
+* **Crash guards**: catching a crash only helps if the driver's state is still usable afterwards. For a crash inside the Qualcomm driver this is not guaranteed; the guard stops the game from dying at that moment, and the logs show whether it kept working.
 * **Export forwarding**: undocumented exports are forwarded through `\\.\GLOBALROOT\SystemRoot\System32\<dll>.dll`, and the real DLL is loaded through the same path so it maps once. This is a known proxy-DLL technique but has not been tried inside an emulated x64 process on Windows on ARM. `gen_exports.py` reads the native export table of the ARM64X system DLLs and assumes the x64/EC view has the same names.
 * **Device-removed watch**: D3D12 uses Microsoft's fence-at-`UINT64_MAX` pattern; D3D11 uses `RegisterDeviceRemovedEvent`. Both keep a reference to the device, so it lives until the game exits. Fine for one-device games like PEAK; set `"watchDeviceRemoved": false` in a profile for games that recreate devices.
 * **Crash detection**: Windows error exit codes, Unity `Crashes` folder and `Player.log`, the wrapper marker, and Display event 4101. Not yet confirmed which of these fire for the actual PEAK crash.
 * **Steam `localconfig.vdf` editing**: unit-tested on a sample file, not on a live Steam install.
 * **Installer**: Inno Setup ARM64 mode, restore point and RunOnce first launch are untested. SmartScreen will warn because nothing is code-signed yet.
 * **Non-Unity games**: exe detection picks the biggest exe in the top folder, which is wrong for Unreal games (`Binaries\Win64`).
+
+## Git note
+
+This repository uses SHA-256 object IDs. `actions/checkout` can't fetch those yet, so the workflow checks out with plain `git` (first step of `build.yml`).
 
 ## Next steps
 

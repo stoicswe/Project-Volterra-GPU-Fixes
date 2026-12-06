@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- All of Game Fixer's logic. No Windows-only APIs here: everything that touches
+       the registry, Steam's process, or version resources goes through
+       Platform/ISystem.cs, so this library and its tests run on macOS/Linux too. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>GameFixer</RootNamespace>
+    <AssemblyName>GameFixer.Core</AssemblyName>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameFixer.Tests" />
+  </ItemGroup>
+</Project>

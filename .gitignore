@@ -1,7 +1,9 @@
 build/
+build-*/
 out/
 bin/
 obj/
 *.user
 .vs/
 .DS_Store
+_old-layout-delete-me/

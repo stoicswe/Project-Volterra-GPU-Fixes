@@ -21,7 +21,23 @@ jobs:
   build:
     runs-on: windows-11-arm
     steps:
-      - uses: actions/checkout@v4
+      # This repository stores SHA-256 git objects. actions/checkout@v4 creates a
+      # SHA-1 repository and fails with "couldn't find remote ref <64-hex sha>",
+      # so check out by hand. Git 2.29+ (all current runners) handles SHA-256.
+      - name: Check out (SHA-256 repository)
+        shell: pwsh
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git init --object-format=sha256 --initial-branch=ci .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "+${env:GITHUB_REF}:refs/remotes/origin/ci"
+          if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+          git checkout --force -B ci refs/remotes/origin/ci
+          if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
+          git log -1 --format="Checked out %H (%s)"
 
       - name: Pick version
         id: version
@@ -50,12 +66,19 @@ jobs:
       - name: Check proxy DLLs
         run: python tools/check_dlls.py build/Release
 
+      # wrapper_core_tests: config, fault policy, DRED and breadcrumb logic.
+      # wrapper_smoke_tests: loads the built proxies in child processes with
+      # WARP (software GPU) and checks pass-through, device removal, injected
+      # faults and bad configs; a failing scenario prints its proxy logs.
+      - name: Test wrapper
+        run: ctest --test-dir build -C Release --output-on-failure
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
-      - name: Test
-        run: dotnet test tests/GameFixer.Tests -c Release
+      - name: Test Game Fixer
+        run: dotnet test tests/GameFixer.Tests -c Release --logger "console;verbosity=normal"
 
       - name: Publish Game Fixer (win-arm64, self-contained)
         run: dotnet publish app/GameFixer/GameFixer.csproj -c Release -r win-arm64 -o out/app -p:Version=${{ steps.version.outputs.value }}

@@ -1,3 +1,4 @@
+using GameFixer.Fixing;
 using GameFixer.Steam;
 using Xunit;
 
@@ -52,5 +53,51 @@ public class VdfTests
     public void CombinesWithUserOptions(string ours, string? existing, string expected)
     {
         Assert.Equal(expected, LaunchOptions.Combine(ours, existing));
+    }
+}
+
+public class VdfEdgeCaseTests
+{
+    [Fact]
+    public void UnterminatedStringIsAnError() =>
+        Assert.Throws<FormatException>(() => Vdf.Parse("\"a\" { \"b\" \"c"));
+
+    [Fact]
+    public void MissingClosingBraceIsAnError() =>
+        Assert.Throws<FormatException>(() => Vdf.Parse("\"a\" { \"b\" \"c\""));
+
+    [Fact]
+    public void StrayClosingBraceIsAnError() =>
+        Assert.Throws<FormatException>(() => Vdf.Parse("\"a\" \"b\" }"));
+
+    [Fact]
+    public void KeyWithoutValueIsAnError() =>
+        Assert.Throws<FormatException>(() => Vdf.Parse("\"a\""));
+
+    [Fact]
+    public void CommentsAndConditionalsAreSkipped()
+    {
+        var root = Vdf.Parse("// header\n\"a\"\n{\n\t\"b\"\t\"1\" [$WIN32]\n\t// note\n\t\"c\"\t\"2\"\n}\n");
+        Assert.Equal("1", root.GetObject("a")!.GetString("b"));
+        Assert.Equal("2", root.GetObject("a")!.GetString("c"));
+    }
+
+    [Fact]
+    public void LookupsIgnoreCaseAndKeepOrder()
+    {
+        var root = Vdf.Parse("\"Apps\" { \"2\" \"x\" \"1\" \"y\" }");
+        var apps = root.GetObject("apps")!;
+        Assert.Equal(new[] { "2", "1" }, apps.Entries.Select(e => e.Key));
+        apps.SetString("NEW", "z");
+        Assert.Equal("z", apps.GetString("new"));
+        Assert.True(apps.Remove("2"));
+        Assert.False(apps.Remove("missing"));
+    }
+
+    [Fact]
+    public void BareWordsAreAccepted()
+    {
+        var root = Vdf.Parse("a { b c }");
+        Assert.Equal("c", root.GetObject("a")!.GetString("b"));
     }
 }

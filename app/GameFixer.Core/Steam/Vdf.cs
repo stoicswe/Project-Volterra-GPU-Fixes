@@ -144,6 +144,7 @@ public static class Vdf
                 else sb.Append(s[pos]);
                 pos++;
             }
+            if (pos >= s.Length) throw new FormatException("VDF: unterminated string");
             pos++;  // closing quote
             return sb.ToString();
         }

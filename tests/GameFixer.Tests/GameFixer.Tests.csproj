@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Tests for the platform-neutral parts (VDF parsing, launch options).
-       Compiles the source files directly so it also runs on macOS/Linux. -->
+  <!-- Tests for GameFixer.Core. Everything Windows-specific is faked
+       (see TestSupport.cs), so these run on macOS/Linux as well as in CI. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -8,14 +8,14 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../app/GameFixer/Steam/Vdf.cs" />
-    <Compile Include="../../app/GameFixer/Steam/LaunchOptions.cs" />
-    <Compile Include="../../app/GameFixer/Fixing/Models.cs" />
-    <Compile Include="../../app/GameFixer/AppPaths.cs" />
+    <ProjectReference Include="../../app/GameFixer.Core/GameFixer.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
