@@ -109,6 +109,12 @@ jobs:
             $g = [System.Drawing.Graphics]::FromImage($bmp)
             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
             $bmp.Save("out/screenshots/main-window-$($mode.name).png", [System.Drawing.Imaging.ImageFormat]::Png)
+            # Also a small JPEG in the log, for reviewers who can't download artifacts.
+            $jpg = "out/screenshots/main-window-$($mode.name).jpg"
+            $bmp.Save($jpg, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "SCREENSHOT-BEGIN $($mode.name)"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($jpg))
+            "SCREENSHOT-END $($mode.name)"
             $g.Dispose(); $bmp.Dispose()
             Stop-Process -Id $p.Id -Force
             Start-Sleep -Seconds 2
