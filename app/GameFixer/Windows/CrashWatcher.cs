@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
 using GameFixer.Fixing;
 using GameFixer.Platform;
+using Microsoft.Toolkit.Uwp.Notifications;
 
 namespace GameFixer.Windows;
 
@@ -8,7 +11,9 @@ namespace GameFixer.Windows;
 /// Tray helper started at login (GameFixer.exe --watch). Notices when any
 /// installed Steam game starts and stops, asks <see cref="CrashDetector"/>
 /// whether it failed, explains why with <see cref="FailureLog"/> and offers to
-/// zip the logs (click the notification). For games with the fix on,
+/// zip the logs (the notification's "Save the logs" button). Notifications are
+/// native Windows 11 toasts, so they stay in the notification centre; if
+/// toasts aren't available the old tray balloon is used instead. For games with the fix on,
 /// <see cref="GameFixService.HandleRun"/> also picks the response (stronger
 /// fix, turn the wrapper off, or "not supported yet").
 /// Every step is logged; a failure in one tick never stops the watcher.
@@ -25,8 +30,9 @@ public sealed class CrashWatcher : ApplicationContext
     private readonly GameFixService _service;
     private readonly CrashDetector _detector;
     private readonly FailureLog _failures;
-    /// <summary>The game whose logs a click on the current notification saves.</summary>
+    /// <summary>The game whose logs a click on the balloon fallback saves.</summary>
     private GameInfo? _notifiedGame;
+    private readonly SynchronizationContext _ui;
     private readonly EventWaitHandle _stop = new(false, EventResetMode.ManualReset, StopEventName);
     private readonly Dictionary<int, Running> _running = new();
     private DateTime _lastRefresh = DateTime.MinValue;
@@ -38,6 +44,9 @@ public sealed class CrashWatcher : ApplicationContext
         _detector = new CrashDetector(layout, system, Path.GetTempPath(),
                                       Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _failures = new FailureLog(layout, _detector, Path.GetTempPath(), _service);
+        _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        // Toast buttons and clicks arrive on a worker thread; handle them on ours.
+        ToastNotificationManagerCompat.OnActivated += e => _ui.Post(_ => OnToastActivated(e.Argument), null);
         _tray = new NotifyIcon
         {
             Icon = SystemIcons.Shield,
@@ -131,11 +140,10 @@ public sealed class CrashWatcher : ApplicationContext
             var response = fixOn ? _service.HandleRun(r.Game, verdict) : null;
             if (diagnosis == null && response == null) continue;
 
-            const string clickHint = "\n\nClick here to save the logs to your Desktop.";
             if (response != null)
-                Notify(response.Title, (diagnosis != null ? diagnosis.WhatHappened + " " : "") + response.Message + clickHint, r.Game);
+                Notify(response.Title, (diagnosis != null ? diagnosis.WhatHappened + " " : "") + response.Message, r.Game);
             else
-                Notify(diagnosis!.Title, $"{diagnosis.WhatHappened} {diagnosis.WhatToTry}{clickHint}", r.Game);
+                Notify(diagnosis!.Title, $"{diagnosis.WhatHappened} {diagnosis.WhatToTry}", r.Game);
             if (response?.NeedsSteamRestart == true)
             {
                 var o = _service.ApplyLaunchOptions(new[] { r.Game });
@@ -147,6 +155,33 @@ public sealed class CrashWatcher : ApplicationContext
     private void Notify(string title, string text, GameInfo? logsFor = null)
     {
         _notifiedGame = logsFor;
+        try
+        {
+            var toast = new ToastContentBuilder()
+                .AddArgument("action", "open")
+                .AddText(title)
+                .AddText(text);
+            if (logsFor != null)
+                toast.AddButton(new ToastButton()
+                        .SetContent("Save the logs")
+                        .AddArgument("action", "savelogs")
+                        .AddArgument("appid", logsFor.AppId))
+                     .AddButton(new ToastButton()
+                        .SetContent("Open Game Fixer")
+                        .AddArgument("action", "open"));
+            toast.Show();
+            AppLog.Info("watcher", $"notified: {title}: {text}");
+            return;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("watcher", "toast notification failed; using the tray balloon", ex);
+        }
+        ShowBalloon(title, logsFor != null ? text + "\n\nClick here to save the logs to your Desktop." : text);
+    }
+
+    private void ShowBalloon(string title, string text)
+    {
         _tray.BalloonTipTitle = title;
         // Windows cuts balloon text at about 255 characters; keep the click hint visible.
         const int max = 250;
@@ -157,13 +192,34 @@ public sealed class CrashWatcher : ApplicationContext
         }
         _tray.BalloonTipText = text;
         _tray.ShowBalloonTip(10_000);
-        AppLog.Info("watcher", $"notified: {title}: {text}");
+        AppLog.Info("watcher", $"notified (balloon): {title}: {text}");
+    }
+
+    private void OnToastActivated(string argument)
+    {
+        try
+        {
+            var args = ToastArguments.Parse(argument);
+            if (args.TryGetValue("action", out var action) && action == "savelogs"
+                && args.TryGetValue("appid", out var id) && int.TryParse(id, out var appId)
+                && _service.Games.FirstOrDefault(g => g.AppId == appId) is { } game)
+            {
+                SaveLogsFor(game);
+                return;
+            }
+            OpenWindow();
+        }
+        catch (Exception ex) { AppLog.Error("watcher", "handling a notification click failed", ex); }
     }
 
     private void SaveLogsForNotifiedGame()
     {
-        var g = _notifiedGame;
-        if (g == null) { OpenWindow(); return; }
+        if (_notifiedGame is { } g) SaveLogsFor(g);
+        else OpenWindow();
+    }
+
+    private void SaveLogsFor(GameInfo g)
+    {
         try
         {
             var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);

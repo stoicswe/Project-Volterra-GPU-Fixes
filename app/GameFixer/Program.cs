@@ -2,13 +2,16 @@ using GameFixer.Fixing;
 using GameFixer.Platform;
 using GameFixer.UI;
 using GameFixer.Windows;
+using Microsoft.Toolkit.Uwp.Notifications;
+using Forms = System.Windows.Forms;
 
 namespace GameFixer;
 
 /// <summary>
 /// Entry point. Modes:
-///   (no args)        open the Game Fixer window
+///   (no args)        open the Game Fixer window (WPF, Windows 11 Fluent look)
 ///   --watch          tray helper that watches games for crashes (started at login)
+///   -ToastActivated  Windows started us from a notification: run the watcher, which handles it
 ///   --apply-system   [admin] restore point + GPU timeout registry keys (run by the installer)
 ///   --undo-system    [admin] put the GPU timeout keys back
 ///   --undo-all       remove every per-user change (run by the uninstaller)
@@ -28,13 +31,8 @@ internal static class Program
         // Last line of defence: log anything unexpected instead of vanishing.
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             AppLog.Error("app", "unhandled exception", e.ExceptionObject as Exception);
-        Application.ThreadException += (_, e) =>
-        {
-            AppLog.Error("app", "unhandled UI exception", e.Exception);
-            MessageBox.Show("Game Fixer ran into a problem. Press \"Save a report\" and send the file to whoever set this up.",
-                            "Game Fixer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        };
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Forms.Application.ThreadException += (_, e) => AppLog.Error("app", "unhandled watcher exception", e.Exception);
+        Forms.Application.SetUnhandledExceptionMode(Forms.UnhandledExceptionMode.CatchException);
 
         try
         {
@@ -45,21 +43,32 @@ internal static class Program
                 case "--undo-system":
                     return ExitCode(new SystemTweaks(layout, system, new WindowsMachineRegistry()).Undo());
                 case "--undo-all":
+                    try { ToastNotificationManagerCompat.Uninstall(); }  // removes our notification registration
+                    catch (Exception ex) { AppLog.Warn("app", "could not remove the notification registration", ex); }
                     return ExitCode(new GameFixService(layout, system).UndoEverything(restartSteam: false));
                 case "--watch":
+                case "-toastactivated":
                     using (var single = new Mutex(true, @"Local\GameFixer.Watcher", out bool first))
                     {
                         if (!first) return 0;  // already running
-                        ApplicationConfiguration.Initialize();
-                        Application.Run(new CrashWatcher(layout, system));
+                        Forms.Application.EnableVisualStyles();
+                        Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2);
+                        Forms.Application.Run(new CrashWatcher(layout, system));
                     }
                     return 0;
                 default:
                     using (var single = new Mutex(true, @"Local\GameFixer.Window", out bool first))
                     {
                         if (!first) return 0;
-                        ApplicationConfiguration.Initialize();
-                        Application.Run(new MainForm(layout, system));
+                        var app = new App();
+                        app.InitializeComponent();
+                        app.DispatcherUnhandledException += (_, e) =>
+                        {
+                            AppLog.Error("app", "unhandled UI exception", e.Exception);
+                            e.Handled = true;
+                            ShowError("Game Fixer ran into a problem. Press \"Save a report\" and send the file to whoever set this up.");
+                        };
+                        app.Run(new MainWindow(layout, system));
                     }
                     return 0;
             }
@@ -68,12 +77,15 @@ internal static class Program
         {
             AppLog.Error("app", $"fatal in mode '{mode}'", ex);
             if (mode == "")
-                MessageBox.Show("Game Fixer ran into a problem and has to close.\n\n" +
-                                "Open it again and press \"Save a report\", then send the file to whoever set this up.",
-                                "Game Fixer", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowError("Game Fixer ran into a problem and has to close.\n\n" +
+                          "Open it again and press \"Save a report\", then send the file to whoever set this up.");
             return 1;
         }
     }
+
+    /// <summary>Plain system dialog: used when the Fluent UI itself may be what failed.</summary>
+    private static void ShowError(string text) =>
+        System.Windows.MessageBox.Show(text, "Game Fixer", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
 
     private static int ExitCode(Outcome o)
     {

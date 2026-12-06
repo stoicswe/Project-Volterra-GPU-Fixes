@@ -37,7 +37,7 @@ Each has `GameFixer-Setup-<version>.exe` (the installer to give to players) and 
 | `tools/check_dlls.py` | Post-build check: machine type and required exports |
 | `tools/read_breadcrumbs.py` | Prints a `*.breadcrumbs` file after a crash |
 | `app/GameFixer.Core/` | All Game Fixer logic (Steam files, fix ladder, crash detection, undo, reports). Plain .NET 10, runs anywhere |
-| `app/GameFixer/` | The Windows app (.NET 10 WinForms, self-contained win-arm64): window, crash watcher, registry, Steam process |
+| `app/GameFixer/` | The Windows app (.NET 10, self-contained win-arm64): WPF window with the Windows 11 Fluent look ([WPF-UI](https://github.com/lepoco/wpfui): Mica, Fluent controls, light/dark follows Windows), crash watcher with native Windows notifications, registry, Steam process |
 | `profiles/` | Per-game fix ladders. `peak.json` for PEAK; defaults for other Unity and non-Unity games |
 | `installer/GameFixer.iss` | Inno Setup script: one installer, one admin prompt |
 | `wrapper/tests/` | `core_tests.cpp` (runs anywhere) and `smoke_tests.cpp` (Windows: loads the built proxies with WARP) |
@@ -84,7 +84,7 @@ mkdir out\wrapper & copy build\Release\*.dll out\wrapper\
 
 1. Run `GameFixer-Setup.exe`, say yes to the admin prompt, let the PC restart.
 2. Game Fixer opens by itself after the restart and lists their Steam games. PEAK is switched on already.
-3. They play from Steam as usual. If a game crashes, a notification says Game Fixer applied a stronger fix (Steam may close and reopen by itself).
+3. They play from Steam as usual. If a game crashes, a Windows notification explains what happened in plain words and that Game Fixer applied a stronger fix (Steam may close and reopen by itself). Its "Save the logs" button puts a zip on the Desktop.
 4. If a game still crashes at the top step, Game Fixer says it isn't supported yet. "Save a report" puts a zip on the Desktop to send to you.
 5. "Undo everything" (or uninstalling) reverses every change.
 
