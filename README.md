@@ -11,6 +11,20 @@ Design doc: [Crash-proofing GPU wrapper: design](https://claude.ai/artifact/H8dN
 
 > **Status: scaffold. Nothing here has run on the Dev Kit yet.** See [What is untested](#what-is-untested).
 
+## Download
+
+The [Releases page](../../releases) has two kinds of download:
+
+* **Latest build (main)**: a pre-release that CI refreshes after every push to `main` whose build and tests pass. Always the newest code, not a tested release.
+* **Tagged releases** (`v0.2.0` and so on): made when a version tag is pushed, with release notes generated from the commits since the previous tag:
+
+  ```
+  git tag v0.2.0
+  git push origin v0.2.0
+  ```
+
+Each has `GameFixer-Setup-<version>.exe` (the installer to give to players) and `Volterra-GPU-wrapper-<version>.zip` (the proxy DLLs on their own). Every CI run, pull requests included, also keeps the same files as a workflow artifact for 90 days.
+
 ## Layout
 
 | Path | What |

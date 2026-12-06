@@ -1,6 +1,7 @@
 # Builds the ARM64EC proxy DLLs, the ARM64 Game Fixer app and the installer on a
 # GitHub-hosted Windows on Arm runner. Every run uploads the installer as a
-# workflow artifact; pushing a tag like v0.1.0 also attaches it to a GitHub release.
+# workflow artifact. Pushes to main also refresh the "latest" pre-release on the
+# Releases page, and pushing a tag like v0.1.0 makes a normal release.
 #
 # windows-11-arm is free for public repositories; private repositories are
 # billed per minute. Since late September 2026 this label runs the
@@ -108,18 +109,70 @@ jobs:
             out/installer/*.exe
             out/wrapper/
 
+  # Puts the installer (and the wrapper DLLs as a zip) on the repository's
+  # Releases page:
+  #   * a push to main replaces the files of the rolling "latest" pre-release,
+  #     so there is always a download of the newest green build;
+  #   * a pushed tag like v0.2.0 makes a normal release with notes.
+  # Only runs after every test above passed. Pull requests never publish.
+  # Uses the gh CLI rather than a checkout, so the SHA-256 repository format
+  # doesn't matter here.
   release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/**/*.exe
-          generate_release_notes: true
+
+      - name: Package files
+        id: files
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          installer=$(find dist -name 'GameFixer-Setup-*.exe' | head -n 1)
+          if [ -z "$installer" ]; then echo "installer missing from the build artifact"; find dist; exit 1; fi
+          cp "$installer" upload/
+          version=$(basename "$installer" .exe); version=${version#GameFixer-Setup-}
+          (cd dist/wrapper && zip -qr "../../upload/Volterra-GPU-wrapper-$version.zip" .)
+          ls -l upload
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Tagged release
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" upload/* --clobber
+          else
+            gh release create "$tag" upload/* --title "Game Fixer $tag" --generate-notes --verify-tag
+          fi
+
+      - name: Rolling "latest" pre-release from main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          tag=latest
+          notes="Newest build from main (commit ${GITHUB_SHA:0:12}, build ${{ steps.files.outputs.version }}). It passed every test in CI but is not a tested release. Download GameFixer-Setup-*.exe and run it."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Move the tag to this commit, swap the files, refresh the notes.
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            for old in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$tag" "$old" -y
+            done
+            gh release upload "$tag" upload/*
+            gh release edit "$tag" --prerelease --title "Latest build (main)" --notes "$notes"
+          else
+            gh release create "$tag" upload/* --prerelease --target "$GITHUB_SHA" --title "Latest build (main)" --notes "$notes"
+          fi
