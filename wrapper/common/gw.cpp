@@ -235,7 +235,7 @@ HMODULE LoadRealDll(const wchar_t* fileName) {
     // Must be the same path string the generated export forwarders use, so the
     // loader maps the real DLL once instead of twice.
     wchar_t path[MAX_PATH];
-    _snwprintf_s(path, _TRUNCATE, L"\\\\.\\GLOBALROOT\\SystemRoot\\System32\\%s", fileName);
+    _snwprintf_s(path, _TRUNCATE, L"\\\\?\\GLOBALROOT\\SystemRoot\\System32\\%s", fileName);
     HMODULE m = LoadLibraryExW(path, nullptr, 0);
     DWORD firstError = m ? 0 : GetLastError();
     if (!m) {

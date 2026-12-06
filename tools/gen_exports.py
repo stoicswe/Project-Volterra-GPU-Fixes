@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Generate the export tables for the Volterra proxy DLLs.
+r"""Generate the export tables for the Volterra proxy DLLs.
 
 Reads the export directory of the real dxgi.dll, d3d11.dll and d3d12.dll
 (System32 on the build machine) and writes wrapper/<dll>/exports.h-style
 headers into --out-dir/<dll>/exports.h. Each export becomes either:
 
   * a mapping to our own Proxy_<name> function (the ones we implement), or
-  * a forwarder to the real DLL through \\\\.\\GLOBALROOT\\SystemRoot\\System32,
-    keeping the original ordinal, so nothing a game or a system DLL imports
-    from us is missing.
+  * a forwarder to the real DLL through \\?\GLOBALROOT\SystemRoot\System32\<dll>
+    (no ".dll": the loader adds it), keeping the original ordinal, so nothing
+    a game or a system DLL imports from us is missing.
+
+It also writes --out-dir/<dll>/forwards.def. ARM64EC link.exe resolves each
+forwarder target ("module.function", split at the FIRST dot) against an
+import library, so the build turns that .def into one. That is also why the
+module path must not contain a dot: "\\.\GLOBALROOT" made the linker look
+for "\GLOBALROOT\...dll.Name" and fail with LNK2001 (CI, Dec 2026).
 
 Runs on the Windows build machine (GitHub Actions windows-11-arm). It is plain
 Python with no dependencies, so it also runs on macOS/Linux against copied DLLs:
@@ -43,7 +49,7 @@ IMPLEMENTED = {
     ],
 }
 
-FORWARD_PREFIX = r"\\.\GLOBALROOT\SystemRoot\System32"
+FORWARD_PREFIX = r"\\?\GLOBALROOT\SystemRoot\System32"
 
 
 def read_exports(path):
@@ -124,15 +130,24 @@ def generate(dll, exports):
             lines.append(pragma(f"{name}=Proxy_{name},@{ordinal}"))
             seen.add(name)
         elif name:
-            lines.append(pragma(f"{name}={FORWARD_PREFIX}\\{dll}.dll.{name},@{ordinal}"))
+            lines.append(pragma(f"{name}={FORWARD_PREFIX}\\{dll}.{name},@{ordinal}"))
         else:
-            lines.append(pragma(
-                f"__gw_ord{ordinal}={FORWARD_PREFIX}\\{dll}.dll.#{ordinal},@{ordinal},NONAME"))
+            # Ordinal-only exports can't be named in the import library the
+            # ARM64EC linker needs, so they are left out. Games import these
+            # DLLs by name; an ordinal-only import would fail to load and the
+            # crash watcher turns the wrapper off for that game.
+            lines.append(f"// ordinal {ordinal} has no name: not forwarded")
     # Implemented functions the build machine's DLL lacks still get exported.
     for name in implemented:
         if name not in seen:
             lines.append(pragma(f"{name}=Proxy_{name}"))
     return "\n".join(lines) + "\n"
+
+
+def generate_def(dll, exports):
+    """Import library source naming every forwarded function (see module doc)."""
+    names = [n for _, n in exports if n and n not in IMPLEMENTED[dll]]
+    return "\n".join([f"LIBRARY {dll}_forward_targets", "EXPORTS"] + [f"    {n}" for n in names]) + "\n"
 
 
 def generate_fallback(dll):
@@ -167,6 +182,9 @@ def main():
                   f"({sum(1 for _, n in exports if n in IMPLEMENTED[dll])} implemented, rest forwarded)")
         with open(os.path.join(target, "exports.h"), "w", newline="\n") as f:
             f.write(text)
+        if not args.fallback:
+            with open(os.path.join(target, "forwards.def"), "w", newline="\n") as f:
+                f.write(generate_def(dll, exports))
     return 0
 
 

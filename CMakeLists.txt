@@ -54,12 +54,22 @@ function(gw_proxy name)
   set_property(TARGET ${name} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   if(EXISTS "${GW_GENERATED_DIR}/${name}/exports.h")
     target_include_directories(${name} PRIVATE "${GW_GENERATED_DIR}/${name}")
-    # ARM64EC link.exe tries to resolve each forwarder target as an "EC Symbol"
-    # and fails with LNK2001 (seen in CI, Dec 2026), although a forwarder is
-    # only a string in the export table. /FORCE:UNRESOLVED lets the link finish;
-    # tools/check_dlls.py and the forwarded_exports smoke test verify that every
-    # forwarder is present and reaches the real System32 DLL.
-    target_link_options(${name} PRIVATE /FORCE:UNRESOLVED /IGNORE:4088,4006)
+    # ARM64EC link.exe resolves each export forwarder's target against an
+    # import library (see tools/gen_exports.py), so build one from the
+    # generated forwards.def. It is only used to satisfy the linker;
+    # tools/check_dlls.py fails the build if it ever becomes a real import.
+    set(fwd_def "${GW_GENERATED_DIR}/${name}/forwards.def")
+    if(EXISTS "${fwd_def}")
+      set(fwd_lib "${CMAKE_BINARY_DIR}/fwd/${name}_forward_targets.lib")
+      add_custom_command(OUTPUT "${fwd_lib}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/fwd"
+        COMMAND "${CMAKE_AR}" /nologo /machine:arm64ec "/def:${fwd_def}" "/out:${fwd_lib}"
+        DEPENDS "${fwd_def}"
+        COMMENT "Import library for ${name} forwarders")
+      add_custom_target(${name}_forward_targets DEPENDS "${fwd_lib}")
+      add_dependencies(${name} ${name}_forward_targets)
+      target_link_libraries(${name} PRIVATE "${fwd_lib}")
+    endif()
     message(STATUS "${name}: using generated export table")
   else()
     target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}/wrapper/fallback/${name}")
