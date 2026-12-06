@@ -365,6 +365,27 @@ TEST(rules_off_by_default) {
     CHECK_EQ(c.frameCap, 0);
     CHECK_EQ(c.maxFrameLatency, 0);
     CHECK(!c.presentFixes);
+    CHECK(!c.copyQueueToDirect);
+    CHECK(!c.logPipelineErrors);
+}
+
+TEST(d3d12_device_rules_are_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"copyQueueToDirect": true, "logPipelineErrors": true}})", &c, &w);
+    CHECK(c.copyQueueToDirect);
+    CHECK(c.logPipelineErrors);
+    CHECK(w.empty());
+}
+
+TEST(d3d12_device_rules_bad_values_warn) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"copyQueueToDirect": 1, "logPipelineErrors": "on"}, "copyQueueToDirect": true})", &c, &w);
+    CHECK(!c.copyQueueToDirect);
+    CHECK(!c.logPipelineErrors);
+    CHECK(AnyContains(w, "'copyQueueToDirect' should be true or false"));
+    CHECK(AnyContains(w, "'logPipelineErrors' should be true or false"));
 }
 
 TEST(rules_are_read_from_the_rules_object) {

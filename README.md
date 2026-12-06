@@ -4,7 +4,7 @@ Crash-proofing for x64 games on the Windows Dev Kit 2023 (Snapdragon 8cx Gen 3, 
 
 Two parts:
 
-* **GPU wrapper**: proxy `dxgi.dll`, `d3d11.dll` and `d3d12.dll`, built as ARM64EC, that sit in a game's folder in front of Microsoft's runtime and Qualcomm's driver. Phase 1 (this code) only passes calls through, logs, keeps crash breadcrumbs and turns on D3D12 DRED. Later phases add the rules that block or rewrite crashing calls.
+* **GPU wrapper**: proxy `dxgi.dll`, `d3d11.dll` and `d3d12.dll`, built as ARM64EC, that sit in a game's folder in front of Microsoft's runtime and Qualcomm's driver. They pass calls through, log, keep crash breadcrumbs and turn on D3D12 DRED. The phase-2 rules (below), switched on per level in `gpuwrap.json`, change how the game drives the GPU so it is less likely to hang or crash the driver.
 * **Game Fixer**: a one-window ARM64 app for a non-technical player. It finds Steam games, has one "Fix this game" switch per game, applies launch options and the wrapper, watches for crashes and steps up to a stronger fix by itself, and has one "Undo everything" button.
 
 Design doc: [Crash-proofing GPU wrapper: design](https://claude.ai/artifact/H8dNzFdPATGBD87W2wqp9i).
@@ -95,12 +95,27 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 
 | Level | PEAK |
 |---|---|
-| 1 | `-force-d3d11 -gpuCulling false`, wrapper in logging-only mode |
-| 2 | + feature masking, present fixes, 60 FPS cap |
+| 1 | `-force-d3d11 -gpuCulling false`, 1 queued frame, Present crash guard, pipeline logging |
+| 2 | + 60 FPS cap, D3D12 copy queues made direct, feature masking |
 | 3 | + upload splitting, 70% memory budget |
 | 4 | + D3D11 through D3D11On12 |
 
-Level 1 installs the wrapper even though the design doc's ladder starts with launch options only. In phase 1 the wrapper only observes, and having its log from the first crash is what tells us which rule to write. **Levels 2-4 write rule flags into `gpuwrap.json` that the phase-1 wrapper ignores.** Until phase 2 lands, those levels change nothing but the log label.
+Level 1 installs the wrapper even though the design doc's ladder starts with launch options only: its log from the first crash is what tells us which rule to write.
+
+### Rules (`"rules"` in `gpuwrap.json`)
+
+Rules are general, chosen by failure class rather than per game. All are off unless a profile level turns them on.
+
+| Rule | What it does | Failure class |
+|---|---|---|
+| `frameCap` | Spaces frames at least 1/cap s apart | GPU hangs from too much work per second; heat |
+| `maxFrameLatency` | At most N frames queued on the GPU (D3D11 device setting, or a frame-latency wait object on flip-model swap chains) | Long GPU queues that end in a timeout (TDR) |
+| `presentFixes` | A crash inside `Present` drops that frame; 3 in a row report "device removed" so the game can recover | Driver crashes while presenting |
+| `copyQueueToDirect` | D3D12 copy queues, allocators and command lists are created as direct ones | Crashes in texture uploads on copy queues (Unity UUM-115028 and similar) |
+| `logPipelineErrors` | Logs every rejected pipeline state with a summary, and each feature check (first time, and every failure). Observes only | Shader/pipeline rejections, "GPU not supported" |
+| `featureMasking`, `splitUploads`, `memoryBudgetPercent`, `d3d11On12` | Not implemented yet; ignored | |
+
+A freeze that starts inside the kernel driver can't be caught from user mode. These rules make one less likely; they can't stop it once it has started.
 
 ## Tests and how failures are handled
 
@@ -148,4 +163,4 @@ This repository uses SHA-256 object IDs. `actions/checkout` can't fetch those ye
 1. Push to GitHub and get the first green CI build.
 2. Phase 0 on the Dev Kit: PEAK with `-force-d3d11 -gpuCulling false` and without, collect `Player.log`, event 4101s, and the wrapper logs.
 3. Phase 1 exit test: PEAK and one known-good game run identically with the proxies present.
-4. Phase 2: COM wrappers and the first rules, driven by what phase 0 shows.
+4. More phase-2 rules: smaller GPU submissions, staying under the memory budget, and closing the game cleanly before repeated GPU resets (5 resets in a minute crash Windows).

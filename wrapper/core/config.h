@@ -22,6 +22,8 @@ struct Config {
     int  frameCap = 0;               // max frames per second, 0 = no cap (1-1000)
     int  maxFrameLatency = 0;        // max frames queued on the GPU, 0 = game's choice (1-16)
     bool presentFixes = false;       // a crash inside Present drops the frame instead of the game
+    bool copyQueueToDirect = false;  // D3D12 copy queues/lists become direct ones (driver copy-queue crashes)
+    bool logPipelineErrors = false;  // D3D12: log rejected pipeline states and feature checks
 };
 
 // Largest gpuwrap.json we read. Bigger files are read up to this size and a warning is added.

@@ -13,6 +13,7 @@
 
 #include "../common/gw.h"
 #include "../core/dred_format.h"
+#include "device_hooks.h"
 #include "exports.h"  // export table (generated at build time, see tools/gen_exports.py)
 
 const char* gw::ModuleTag() { return "d3d12"; }
@@ -201,6 +202,9 @@ HRESULT WINAPI Proxy_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL minL
     gw::Log("D3D12CreateDevice(minFL=0x%X, probe=%d) -> 0x%08lX %s", minLevel, device == nullptr, hr,
             gw::HrName(static_cast<uint32_t>(hr)));
     gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, minLevel, "D3D12CreateDevice");
+
+    if (SUCCEEDED(hr) && device && *device && gw::DeviceRulesActive())
+        gw::HookD3D12Device(static_cast<IUnknown*>(*device));
 
     if (SUCCEEDED(hr) && device && *device && gw::GetConfig().watchDeviceRemoved) {
         void* created = *device;

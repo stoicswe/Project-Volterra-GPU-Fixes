@@ -176,6 +176,10 @@ void ParseObject(const std::string& text, size_t start, bool rules, Config* out,
                 ReadInt(key, lit, 0, 16, &out->maxFrameLatency, w, " (0 = the game's choice)");
             } else if (key == "presentFixes") {
                 SetBool(key, lit, &out->presentFixes, w);
+            } else if (key == "copyQueueToDirect") {
+                SetBool(key, lit, &out->copyQueueToDirect, w);
+            } else if (key == "logPipelineErrors") {
+                SetBool(key, lit, &out->logPipelineErrors, w);
             }
             // Rules from later phases (featureMasking, splitUploads, ...) are ignored until implemented.
         }

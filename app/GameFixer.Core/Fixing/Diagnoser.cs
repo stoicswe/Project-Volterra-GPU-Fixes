@@ -20,6 +20,7 @@ public enum FailureKind
     AntiCheatBlocked,      // anti-cheat refuses Windows on Arm; can't be fixed here
     FailedToStart,         // closed with an error right after starting
     GameCrash,             // crashed, cause not identified
+    ShaderRejected,        // the driver rejected a pipeline (shader set) and the game then crashed
 }
 
 /// <summary>One fact found in a log, with where it came from.</summary>
@@ -82,7 +83,8 @@ public static class Diagnoser
                     var l = line.Trim();
                     if (ev.Count >= 40) break;
                     if (l.Contains("FATAL:") || l.Contains("CAUGHT") || l.Contains("DEVICE REMOVED") || l.Contains("DRED:")
-                        || l.Contains("Crash!!!") || (HrInLine.IsMatch(l) && !l.Contains("-> 0x00000000")))
+                        || l.Contains("Crash!!!") || l.Contains("PIPELINE REJECTED")
+                        || l.Contains("may treat this GPU as unsupported") || (HrInLine.IsMatch(l) && !l.Contains("-> 0x00000000")))
                     {
                         var e = new Evidence(src, l.Length > 400 ? l[..400] + "..." : l);
                         if (!ev.Contains(e)) ev.Add(e);
@@ -176,6 +178,12 @@ public static class Diagnoser
             return Make(FailureKind.DriverCrashCaught, $"Game Fixer stopped a driver crash in {name}",
                 "The graphics driver crashed during a call the game didn't need, and Game Fixer kept the game running.",
                 "Nothing to do. If the game looked wrong afterwards, save the logs and send them.", caught);
+
+        if (verdict.Crashed && Find(l => l.Contains("PIPELINE REJECTED"), out var rejected))
+            return Make(FailureKind.ShaderRejected, $"{name}: the graphics driver rejected one of its shaders",
+                "The Qualcomm driver refused to build some of the game's shaders, and the game crashed soon after. The logs list what the game asked for.",
+                "Game Fixer will try a stronger fix next time, which usually means switching the game to DirectX 11. Save the logs and send them so this can be fixed for everyone.",
+                rejected);
 
         if (verdict.Reason.StartsWith("closed with an error"))
             return Make(FailureKind.FailedToStart, $"{name} closed right after starting",

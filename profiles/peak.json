@@ -18,7 +18,8 @@
         "watchDeviceRemoved": true,
         "rules": {
           "maxFrameLatency": 1,
-          "presentFixes": true
+          "presentFixes": true,
+          "logPipelineErrors": true
         }
       }
     },
@@ -35,7 +36,9 @@
           "featureMasking": true,
           "presentFixes": true,
           "frameCap": 60,
-          "maxFrameLatency": 1
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true
         }
       }
     },
@@ -54,7 +57,9 @@
           "frameCap": 60,
           "splitUploads": true,
           "memoryBudgetPercent": 70,
-          "maxFrameLatency": 1
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true
         }
       }
     },
@@ -74,7 +79,9 @@
           "splitUploads": true,
           "memoryBudgetPercent": 70,
           "d3d11On12": true,
-          "maxFrameLatency": 1
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true
         }
       }
     }

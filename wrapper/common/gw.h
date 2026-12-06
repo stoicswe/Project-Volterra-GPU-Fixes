@@ -61,6 +61,7 @@ enum class Crumb : uint32_t {
     AdapterInfo     = 6,  // a = vendor id, b = device id
     Note            = 7,
     CaughtFault     = 8,  // a = exception code
+    RuleApplied     = 9,  // text = what a phase-2 rule changed
 };
 void Breadcrumb(Crumb id, uint64_t a = 0, uint64_t b = 0, const char* text = nullptr);
 

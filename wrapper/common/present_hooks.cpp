@@ -6,11 +6,7 @@
 
 #include "../core/pacing.h"
 #include "gw.h"
-
-// Every Volterra proxy exports this. A vtable slot that already points into a
-// module exporting it was patched by one of our other proxies (dxgi and d3d11
-// share the swap chain classes), so it is left alone instead of hooked twice.
-extern "C" __declspec(dllexport) const int GwHookTag = 1;
+#include "vtable_patch.h"
 
 namespace gw {
 namespace {
@@ -27,61 +23,6 @@ constexpr int kPresent1 = 22;
 constexpr int kResizeBuffers1 = 39;
 
 constexpr UINT kWaitableFlag = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-
-// ------------------------------------------------------------ vtable patches --
-struct Patch {
-    void** vtbl;
-    int slot;
-    void* original;
-};
-constexpr int kMaxPatches = 64;
-Patch g_patches[kMaxPatches];
-std::atomic<int> g_patchCount{0};
-SRWLOCK g_patchLock = SRWLOCK_INIT;
-
-void* Original(void* obj, int slot) {
-    void** vt = *static_cast<void***>(obj);
-    const int n = g_patchCount.load(std::memory_order_acquire);
-    for (int i = 0; i < n; ++i)
-        if (g_patches[i].vtbl == vt && g_patches[i].slot == slot) return g_patches[i].original;
-    return nullptr;
-}
-
-bool InOtherVolterraProxy(void* fn) {
-    HMODULE m = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            static_cast<LPCWSTR>(fn), &m))
-        return false;
-    return GetProcAddress(m, "GwHookTag") != nullptr;
-}
-
-void PatchSlot(void* obj, int slot, void* hook, const char* what) {
-    void** vt = *static_cast<void***>(obj);
-    AcquireSRWLockExclusive(&g_patchLock);
-    const int n = g_patchCount.load(std::memory_order_relaxed);
-    bool done = false;
-    for (int i = 0; i < n && !done; ++i) done = g_patches[i].vtbl == vt && g_patches[i].slot == slot;
-    if (!done) {
-        void* current = vt[slot];
-        if (current == hook || InOtherVolterraProxy(current)) {
-            // Already ours (this or another proxy). Nothing to do.
-        } else if (n >= kMaxPatches) {
-            Log("present rules: too many classes to hook; %s left unhooked", what);
-        } else {
-            DWORD old = 0;
-            if (VirtualProtect(&vt[slot], sizeof(void*), PAGE_READWRITE, &old)) {
-                g_patches[n] = {vt, slot, current};
-                g_patchCount.store(n + 1, std::memory_order_release);  // visible before the hook can run
-                InterlockedExchangePointer(&vt[slot], hook);
-                VirtualProtect(&vt[slot], sizeof(void*), old, &old);
-                Log("present rules: hooked %s", what);
-            } else {
-                Log("present rules: could not unprotect the vtable for %s (error %lu); left unhooked", what, GetLastError());
-            }
-        }
-    }
-    ReleaseSRWLockExclusive(&g_patchLock);
-}
 
 // ---------------------------------------------------------- swap chain state --
 struct Latency {
@@ -213,13 +154,13 @@ using PFN_ResizeBuffers1 = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, U
                                                        const UINT*, IUnknown* const*);
 
 HRESULT STDMETHODCALLTYPE Hook_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
-    auto real = reinterpret_cast<PFN_Present>(Original(sc, kPresent));
+    auto real = reinterpret_cast<PFN_Present>(OriginalSlot(sc, kPresent));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     return GuardedPresent(sc, flags, [&] { return real(sc, sync, flags); });
 }
 
 HRESULT STDMETHODCALLTYPE Hook_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
-    auto real = reinterpret_cast<PFN_Present1>(Original(sc, kPresent1));
+    auto real = reinterpret_cast<PFN_Present1>(OriginalSlot(sc, kPresent1));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     return GuardedPresent(sc, flags, [&] { return real(sc, sync, flags, p); });
 }
@@ -230,31 +171,31 @@ UINT KeepFlag(void* sc, UINT flags) {
 }
 
 HRESULT STDMETHODCALLTYPE Hook_ResizeBuffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
-    auto real = reinterpret_cast<PFN_ResizeBuffers>(Original(sc, kResizeBuffers));
+    auto real = reinterpret_cast<PFN_ResizeBuffers>(OriginalSlot(sc, kResizeBuffers));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     return real(sc, n, w, h, f, KeepFlag(sc, flags));
 }
 
 HRESULT STDMETHODCALLTYPE Hook_ResizeBuffers1(IDXGISwapChain3* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags,
                                               const UINT* mask, IUnknown* const* queues) {
-    auto real = reinterpret_cast<PFN_ResizeBuffers1>(Original(sc, kResizeBuffers1));
+    auto real = reinterpret_cast<PFN_ResizeBuffers1>(OriginalSlot(sc, kResizeBuffers1));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     return real(sc, n, w, h, f, KeepFlag(sc, flags), mask, queues);
 }
 
 void HookSwapChainVtables(IUnknown* sc) {
-    PatchSlot(sc, kPresent, reinterpret_cast<void*>(&Hook_Present), "IDXGISwapChain::Present");
-    PatchSlot(sc, kResizeBuffers, reinterpret_cast<void*>(&Hook_ResizeBuffers), "IDXGISwapChain::ResizeBuffers");
+    PatchSlot(sc, kPresent, reinterpret_cast<void*>(&Hook_Present), "IDXGISwapChain::Present", "present rules");
+    PatchSlot(sc, kResizeBuffers, reinterpret_cast<void*>(&Hook_ResizeBuffers), "IDXGISwapChain::ResizeBuffers", "present rules");
     IDXGISwapChain1* sc1 = nullptr;
     if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&sc1)))) {
-        PatchSlot(sc1, kPresent, reinterpret_cast<void*>(&Hook_Present), "IDXGISwapChain1::Present");
-        PatchSlot(sc1, kPresent1, reinterpret_cast<void*>(&Hook_Present1), "IDXGISwapChain1::Present1");
-        PatchSlot(sc1, kResizeBuffers, reinterpret_cast<void*>(&Hook_ResizeBuffers), "IDXGISwapChain1::ResizeBuffers");
+        PatchSlot(sc1, kPresent, reinterpret_cast<void*>(&Hook_Present), "IDXGISwapChain1::Present", "present rules");
+        PatchSlot(sc1, kPresent1, reinterpret_cast<void*>(&Hook_Present1), "IDXGISwapChain1::Present1", "present rules");
+        PatchSlot(sc1, kResizeBuffers, reinterpret_cast<void*>(&Hook_ResizeBuffers), "IDXGISwapChain1::ResizeBuffers", "present rules");
         sc1->Release();
     }
     IDXGISwapChain3* sc3 = nullptr;
     if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&sc3)))) {
-        PatchSlot(sc3, kResizeBuffers1, reinterpret_cast<void*>(&Hook_ResizeBuffers1), "IDXGISwapChain3::ResizeBuffers1");
+        PatchSlot(sc3, kResizeBuffers1, reinterpret_cast<void*>(&Hook_ResizeBuffers1), "IDXGISwapChain3::ResizeBuffers1", "present rules");
         sc3->Release();
     }
 }
@@ -328,7 +269,7 @@ void LogCreate(const char* fn, HRESULT hr, UINT w, UINT h, int effect, UINT flag
 
 HRESULT STDMETHODCALLTYPE Hook_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc,
                                                IDXGISwapChain** out) {
-    auto real = reinterpret_cast<PFN_CreateSwapChain>(Original(f, kCreateSwapChain));
+    auto real = reinterpret_cast<PFN_CreateSwapChain>(OriginalSlot(f, kCreateSwapChain));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     ApplyDeviceLatency(dev);
     bool added = false;
@@ -343,7 +284,7 @@ HRESULT STDMETHODCALLTYPE Hook_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, D
 
 HRESULT STDMETHODCALLTYPE Hook_ForHwnd(IDXGIFactory2* f, IUnknown* dev, HWND wnd, const DXGI_SWAP_CHAIN_DESC1* desc,
                                        const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* output, IDXGISwapChain1** out) {
-    auto real = reinterpret_cast<PFN_ForHwnd>(Original(f, kCreateSwapChainForHwnd));
+    auto real = reinterpret_cast<PFN_ForHwnd>(OriginalSlot(f, kCreateSwapChainForHwnd));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     ApplyDeviceLatency(dev);
     bool added = false;
@@ -356,7 +297,7 @@ HRESULT STDMETHODCALLTYPE Hook_ForHwnd(IDXGIFactory2* f, IUnknown* dev, HWND wnd
 
 HRESULT STDMETHODCALLTYPE Hook_ForCoreWindow(IDXGIFactory2* f, IUnknown* dev, IUnknown* window,
                                              const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* output, IDXGISwapChain1** out) {
-    auto real = reinterpret_cast<PFN_ForCoreWindow>(Original(f, kCreateSwapChainForCoreWindow));
+    auto real = reinterpret_cast<PFN_ForCoreWindow>(OriginalSlot(f, kCreateSwapChainForCoreWindow));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     ApplyDeviceLatency(dev);
     bool added = false;
@@ -369,7 +310,7 @@ HRESULT STDMETHODCALLTYPE Hook_ForCoreWindow(IDXGIFactory2* f, IUnknown* dev, IU
 
 HRESULT STDMETHODCALLTYPE Hook_ForComposition(IDXGIFactory2* f, IUnknown* dev, const DXGI_SWAP_CHAIN_DESC1* desc,
                                               IDXGIOutput* output, IDXGISwapChain1** out) {
-    auto real = reinterpret_cast<PFN_ForComposition>(Original(f, kCreateSwapChainForComposition));
+    auto real = reinterpret_cast<PFN_ForComposition>(OriginalSlot(f, kCreateSwapChainForComposition));
     if (!real) return DXGI_ERROR_INVALID_CALL;
     ApplyDeviceLatency(dev);
     bool added = false;
@@ -401,15 +342,15 @@ void HookFactory(IUnknown* factory) {
     if (!factory || !PresentRulesActive()) return;
     InitOnceExecuteOnce(&g_rulesLogOnce, LogRules, nullptr, nullptr);
     if (!Guard("hook factory", [&] {
-            PatchSlot(factory, kCreateSwapChain, reinterpret_cast<void*>(&Hook_CreateSwapChain), "IDXGIFactory::CreateSwapChain");
+            PatchSlot(factory, kCreateSwapChain, reinterpret_cast<void*>(&Hook_CreateSwapChain), "IDXGIFactory::CreateSwapChain", "present rules");
             IDXGIFactory2* f2 = nullptr;
             if (SUCCEEDED(factory->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&f2)))) {
-                PatchSlot(f2, kCreateSwapChain, reinterpret_cast<void*>(&Hook_CreateSwapChain), "IDXGIFactory2::CreateSwapChain");
-                PatchSlot(f2, kCreateSwapChainForHwnd, reinterpret_cast<void*>(&Hook_ForHwnd), "IDXGIFactory2::CreateSwapChainForHwnd");
+                PatchSlot(f2, kCreateSwapChain, reinterpret_cast<void*>(&Hook_CreateSwapChain), "IDXGIFactory2::CreateSwapChain", "present rules");
+                PatchSlot(f2, kCreateSwapChainForHwnd, reinterpret_cast<void*>(&Hook_ForHwnd), "IDXGIFactory2::CreateSwapChainForHwnd", "present rules");
                 PatchSlot(f2, kCreateSwapChainForCoreWindow, reinterpret_cast<void*>(&Hook_ForCoreWindow),
-                          "IDXGIFactory2::CreateSwapChainForCoreWindow");
+                          "IDXGIFactory2::CreateSwapChainForCoreWindow", "present rules");
                 PatchSlot(f2, kCreateSwapChainForComposition, reinterpret_cast<void*>(&Hook_ForComposition),
-                          "IDXGIFactory2::CreateSwapChainForComposition");
+                          "IDXGIFactory2::CreateSwapChainForComposition", "present rules");
                 f2->Release();
             }
         }))

@@ -8,7 +8,7 @@ import struct
 import sys
 
 NAMES = {1: "ProcessAttach", 2: "ExportCall", 3: "DeviceCreated", 4: "DeviceRemoved",
-         5: "DredEnabled", 6: "AdapterInfo", 7: "Note"}
+         5: "DredEnabled", 6: "AdapterInfo", 7: "Note", 8: "CaughtFault", 9: "RuleApplied"}
 
 
 def main(path):

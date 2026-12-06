@@ -10,7 +10,7 @@
 # macOS/Linux: only the portable core and its unit tests are built.
 #   cmake -S . -B build-tests && cmake --build build-tests && ctest --test-dir build-tests
 cmake_minimum_required(VERSION 3.24)
-project(VolterraGpuWrapper VERSION 0.1.0 LANGUAGES CXX)
+project(VolterraGpuWrapper VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,7 +42,8 @@ set(GW_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated" CACHE PATH
     "Output of tools/gen_exports.py (full export tables with forwarders)")
 
 add_library(gw_common STATIC wrapper/common/gw.cpp wrapper/common/gw.h
-  wrapper/common/present_hooks.cpp wrapper/common/present_hooks.h)
+  wrapper/common/present_hooks.cpp wrapper/common/present_hooks.h
+  wrapper/common/vtable_patch.cpp wrapper/common/vtable_patch.h)
 target_link_libraries(gw_common PUBLIC gw_core)
 target_compile_definitions(gw_common PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(gw_common PUBLIC /W4 /permissive- /EHsc /GS)
@@ -83,9 +84,10 @@ endfunction()
 gw_proxy(dxgi)
 gw_proxy(d3d11)
 gw_proxy(d3d12)
+target_sources(d3d12 PRIVATE wrapper/d3d12/device_hooks.cpp wrapper/d3d12/device_hooks.h)
 
 # End-to-end: loads the built proxies in child processes and drives WARP.
-add_executable(wrapper_smoke_tests wrapper/tests/smoke_tests.cpp)
+add_executable(wrapper_smoke_tests wrapper/tests/smoke_tests.cpp wrapper/tests/vtable_slots.c)
 target_compile_definitions(wrapper_smoke_tests PRIVATE UNICODE _UNICODE NOMINMAX)
 set_property(TARGET wrapper_smoke_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_dependencies(wrapper_smoke_tests dxgi d3d11 d3d12)

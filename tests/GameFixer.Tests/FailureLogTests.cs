@@ -285,6 +285,38 @@ public class FailureLogTests
     }
 
     [Fact]
+    public void RejectedShaderBeforeACrashIsExplained()
+    {
+        using var c = new Ctx();
+        File.WriteAllText(Path.Combine(c.WrapperDir, "d3d12.log"),
+            "[12:00:01.100] D3D12CreateDevice(minFL=0xB000, probe=0) -> 0x00000000 S_OK\n"
+            + "[12:00:03.250] PIPELINE REJECTED: graphics -> 0x80070057 E_INVALIDARG: an argument was not valid. VS=1204B PS=3380B "
+            + "DS=0B HS=0B GS=0B inputs=3 targets=1 [28] depth=45 samples=1/0 topology=3 rootSig=set streamOut=0\n");
+        var d = c.Check(c.Run(Code(0xC0000005)))!;
+        Assert.Equal(FailureKind.ShaderRejected, d.Kind);
+        Assert.Contains(d.Evidence, e => e.Source.Contains("d3d12.log") && e.Line.Contains("PIPELINE REJECTED"));
+    }
+
+    [Fact]
+    public void RejectedShaderWithoutACrashIsNotReported()
+    {
+        using var c = new Ctx();
+        File.WriteAllText(Path.Combine(c.WrapperDir, "d3d12.log"),
+            "[12:00:03.250] PIPELINE REJECTED: compute -> 0x80070057 E_INVALIDARG: an argument was not valid. CS=88B rootSig=set\n");
+        Assert.Null(c.Check(c.Run(0, seconds: 600)));
+    }
+
+    [Fact]
+    public void FailedFeatureCheckIsKeptAsEvidence()
+    {
+        using var c = new Ctx();
+        File.WriteAllText(Path.Combine(c.WrapperDir, "d3d12.log"),
+            "[12:00:01.000] CheckFeatureSupport(feature 27, 8 bytes) -> 0x80070057 E_INVALIDARG (the game may treat this GPU as unsupported)\n");
+        var d = c.Check(c.Run(Code(0xC0000005)))!;
+        Assert.Contains(d.Evidence, e => e.Line.Contains("feature 27"));
+    }
+
+    [Fact]
     public void FailureRecordSurvivesARestart()
     {
         using var c = new Ctx();

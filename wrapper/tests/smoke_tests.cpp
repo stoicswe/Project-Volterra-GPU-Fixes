@@ -14,6 +14,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
+#include <climits>
 #include <cstdio>
 #include <cwctype>
 #include <functional>
@@ -373,6 +374,145 @@ std::map<std::string, Scenario> Scenarios() {
         for (int i = 0; i < 3; ++i) EXPECT(PresentOk(sw.swapChain->Present(0, 0)), "Present");
         EXPECT(!LogHas(L"dxgi", "hooked"), "something was hooked although no rule is on");
     }};
+
+    // copyQueueToDirect: every way of making a copy queue or list gives a
+    // DIRECT one, consistently, so the game's own allocator/list pairs still
+    // match and work runs to completion.
+    s["copy_queue_becomes_direct"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"copyQueueToDirect": true}})",
+        [](Proxies& p, const std::wstring&) {
+            ID3D12Device* dev = CreateD3D12(p);
+            if (!dev) return;
+            D3D12_COMMAND_QUEUE_DESC qd = {};
+            qd.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+            ID3D12CommandQueue* q = nullptr;
+            ID3D12CommandAllocator* alloc = nullptr;
+            ID3D12GraphicsCommandList* list = nullptr;
+            ID3D12Fence* fence = nullptr;
+            EXPECT(SUCCEEDED(dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))),
+                   "CreateCommandQueue(COPY)");
+            EXPECT(SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, __uuidof(ID3D12CommandAllocator),
+                                                         reinterpret_cast<void**>(&alloc))),
+                   "CreateCommandAllocator(COPY)");
+            if (alloc)
+                EXPECT(SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, alloc, nullptr,
+                                                        __uuidof(ID3D12GraphicsCommandList),
+                                                        reinterpret_cast<void**>(&list))),
+                       "CreateCommandList(COPY)");
+            if (q) EXPECT(q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT, "queue type %d, expected DIRECT", (int)q->GetDesc().Type);
+            if (list) EXPECT(list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT, "list type %d, expected DIRECT", (int)list->GetType());
+
+            // A copy between two buffers on the converted queue must finish.
+            D3D12_HEAP_PROPERTIES heap = {};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = 4096;
+            rd.Height = 1;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.SampleDesc.Count = 1;
+            rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ID3D12Resource* a = nullptr;
+            ID3D12Resource* b = nullptr;
+            dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                         __uuidof(ID3D12Resource), reinterpret_cast<void**>(&a));
+            dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                         __uuidof(ID3D12Resource), reinterpret_cast<void**>(&b));
+            EXPECT(a && b, "CreateCommittedResource");
+            EXPECT(SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&fence))),
+                   "CreateFence");
+            if (q && list && a && b && fence) {
+                list->CopyBufferRegion(b, 0, a, 0, 4096);
+                EXPECT(SUCCEEDED(list->Close()), "Close");
+                ID3D12CommandList* lists[] = {list};
+                q->ExecuteCommandLists(1, lists);
+                q->Signal(fence, 1);
+                HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                fence->SetEventOnCompletion(1, ev);
+                EXPECT(WaitForSingleObject(ev, 10000) == WAIT_OBJECT_0, "copy on the converted queue did not finish");
+                CloseHandle(ev);
+                EXPECT(dev->GetDeviceRemovedReason() == S_OK, "device removed after the copy: 0x%08lX",
+                       dev->GetDeviceRemovedReason());
+            }
+
+            ID3D12Device4* d4 = nullptr;
+            if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D12Device4), reinterpret_cast<void**>(&d4))) && d4) {
+                ID3D12GraphicsCommandList* l1 = nullptr;
+                EXPECT(SUCCEEDED(d4->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_FLAG_NONE,
+                                                         __uuidof(ID3D12GraphicsCommandList),
+                                                         reinterpret_cast<void**>(&l1))),
+                       "CreateCommandList1(COPY)");
+                if (l1) {
+                    EXPECT(l1->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT, "CreateCommandList1 type %d", (int)l1->GetType());
+                    l1->Release();
+                }
+                d4->Release();
+            }
+            ID3D12Device9* d9 = nullptr;
+            if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D12Device9), reinterpret_cast<void**>(&d9))) && d9) {
+                ID3D12CommandQueue* q1 = nullptr;
+                EXPECT(SUCCEEDED(d9->CreateCommandQueue1(&qd, __uuidof(ID3D12CommandQueue), __uuidof(ID3D12CommandQueue),
+                                                         reinterpret_cast<void**>(&q1))),
+                       "CreateCommandQueue1(COPY)");
+                if (q1) {
+                    EXPECT(q1->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT, "CreateCommandQueue1 type %d",
+                           (int)q1->GetDesc().Type);
+                    q1->Release();
+                }
+                d9->Release();
+            }
+            for (IUnknown* u : {static_cast<IUnknown*>(a), static_cast<IUnknown*>(b), static_cast<IUnknown*>(fence),
+                                static_cast<IUnknown*>(list), static_cast<IUnknown*>(alloc), static_cast<IUnknown*>(q)})
+                if (u) u->Release();
+            dev->Release();
+            EXPECT(LogHas(L"d3d12", "device rules: copyQueueToDirect=1"), "device rules not logged");
+            EXPECT(LogHas(L"d3d12", "made a DIRECT command queue instead of a COPY one"), "conversion not logged");
+        }};
+
+    s["device_rules_off_keep_copy_queue"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (!dev) return;
+        D3D12_COMMAND_QUEUE_DESC qd = {};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+        ID3D12CommandQueue* q = nullptr;
+        EXPECT(SUCCEEDED(dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))),
+               "CreateCommandQueue(COPY)");
+        if (q) {
+            EXPECT(q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_COPY, "queue changed although no rule is on");
+            q->Release();
+        }
+        dev->Release();
+        EXPECT(!LogHas(L"d3d12", "device rules"), "device hooked although no rule is on");
+    }};
+
+    // logPipelineErrors: a rejected pipeline state and a failed feature check
+    // are logged with enough detail to investigate; the game gets the same
+    // error it would have got without the wrapper.
+    s["rejected_pipeline_is_logged"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"logPipelineErrors": true}})",
+        [](Proxies& p, const std::wstring&) {
+            ID3D12Device* dev = CreateD3D12(p);
+            if (!dev) return;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC gd = {};  // no shaders, no root signature: invalid
+            gd.SampleDesc.Count = 1;
+            gd.SampleMask = UINT_MAX;
+            gd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            ID3D12PipelineState* pso = nullptr;
+            HRESULT hr = dev->CreateGraphicsPipelineState(&gd, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pso));
+            EXPECT(FAILED(hr), "an empty pipeline description was accepted: 0x%08lX", hr);
+            if (pso) pso->Release();
+
+            D3D12_FEATURE_DATA_D3D12_OPTIONS opts = {};
+            hr = dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts));
+            EXPECT(SUCCEEDED(hr), "CheckFeatureSupport(OPTIONS): 0x%08lX", hr);
+            hr = dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opts, 3);  // wrong size
+            EXPECT(FAILED(hr), "CheckFeatureSupport with a wrong size succeeded");
+            dev->Release();
+            EXPECT(LogHas(L"d3d12", "PIPELINE REJECTED: graphics"), "rejected pipeline not logged");
+            EXPECT(LogHas(L"d3d12", "CheckFeatureSupport(feature 0, "), "feature check not logged");
+            EXPECT(LogHas(L"d3d12", "may treat this GPU as unsupported"), "failed feature check not logged");
+        }};
 
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);
