@@ -208,14 +208,25 @@ jobs:
           set -euo pipefail
           tag=latest
           notes="Newest build from main (commit ${GITHUB_SHA:0:12}, build ${{ steps.files.outputs.version }}). It passed every test in CI but is not a tested release. Download GameFixer-Setup-*.exe and run it."
-          if gh release view "$tag" >/dev/null 2>&1; then
-            # Move the tag to this commit, swap the files, refresh the notes.
-            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          create() {
+            gh release create "$tag" upload/* --prerelease --target "$GITHUB_SHA" --title "Latest build (main)" --notes "$notes"
+          }
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            create
+          elif gh release delete "$tag" --cleanup-tag -y; then
+            # Recreated so the tag points at this build's commit.
+            # (Moving the tag with PATCH git/refs is refused for this token: HTTP 403.)
+            create
+          elif ! gh release view "$tag" >/dev/null 2>&1; then
+            # The release went but its tag stayed (tag delete refused): make a new release on that tag.
+            echo "::warning::the old 'latest' tag could not be deleted; the notes name the real commit"
+            create
+          else
+            # Couldn't delete: keep the release and swap its files; the notes name the real commit.
+            echo "::warning::could not delete the old 'latest' release; replacing its files instead"
             for old in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
               gh release delete-asset "$tag" "$old" -y
             done
             gh release upload "$tag" upload/*
             gh release edit "$tag" --prerelease --title "Latest build (main)" --notes "$notes"
-          else
-            gh release create "$tag" upload/* --prerelease --target "$GITHUB_SHA" --title "Latest build (main)" --notes "$notes"
           fi

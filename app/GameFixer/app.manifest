@@ -5,7 +5,10 @@
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
         <!-- Runs as the normal user. System changes (GPU timeout keys) relaunch
-             the app elevated with --apply-system / --undo-system. -->
+             the app elevated with the apply-system or undo-system switch.
+             Never write two hyphens in a row inside a comment here: that is
+             invalid XML and Windows then refuses to start the exe
+             ("side-by-side configuration is incorrect"). -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
