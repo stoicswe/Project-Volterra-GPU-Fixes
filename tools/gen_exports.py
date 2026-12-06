@@ -48,6 +48,13 @@ FORWARD_PREFIX = r"\\.\GLOBALROOT\SystemRoot\System32"
 
 def read_exports(path):
     """Return a list of (ordinal, name or None) from a PE file's export table."""
+    return [(o, n) for o, n, _ in read_export_details(path)]
+
+
+def read_export_details(path):
+    """Return (ordinal, name or None, forwarder string or None) per export.
+    An export whose address points inside the export directory is a forwarder;
+    the address holds the "module.function" string."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:2] != b"MZ":
@@ -91,7 +98,11 @@ def read_exports(path):
         rva = struct.unpack_from("<I", data, off(afuncs) + 4 * idx)[0]
         if rva == 0:
             continue
-        result.append((base + idx, names.get(idx)))
+        fwd = None
+        if exp_rva <= rva < exp_rva + exp_size:
+            o = off(rva)
+            fwd = data[o:data.index(b"\0", o)].decode("ascii", "replace")
+        result.append((base + idx, names.get(idx), fwd))
     return result
 
 

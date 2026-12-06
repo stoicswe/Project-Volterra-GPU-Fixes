@@ -64,7 +64,7 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Check proxy DLLs
-        run: python tools/check_dlls.py build/Release
+        run: python tools/check_dlls.py build/Release build/generated
 
       # wrapper_core_tests: config, fault policy, DRED and breadcrumb logic.
       # wrapper_smoke_tests: loads the built proxies in child processes with

@@ -15,6 +15,7 @@
 #include <dxgi1_6.h>
 
 #include <cstdio>
+#include <cwctype>
 #include <functional>
 #include <map>
 #include <string>
@@ -247,6 +248,32 @@ std::map<std::string, Scenario> Scenarios() {
         EXPECT(ReadAll(LogDir() + L"wrapper-caught.marker").find("critical=1") != std::string::npos, "no caught marker");
         if (warp) warp->Release();
     }, "D3D12CreateDevice"};
+
+    // Exports we don't implement are forwarders to System32. GetProcAddress on
+    // one must land inside the real DLL, not in the proxy and not on nullptr.
+    // These names come from the CI runner's own DLLs (see gen_exports.py).
+    s["forwarded_exports_reach_system_dll"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        struct { HMODULE proxy; const char* dll; const char* name; } cases[] = {
+            {p.dxgi, "dxgi.dll", "DXGID3D10CreateDevice"},
+            {p.d3d11, "d3d11.dll", "D3D11CoreCreateDevice"},
+            {p.d3d12, "d3d12.dll", "D3D12CoreRegisterLayers"},
+        };
+        for (auto& c : cases) {
+            FARPROC fn = GetProcAddress(c.proxy, c.name);
+            EXPECT(fn != nullptr, "%s!%s did not resolve (error %lu)", c.dll, c.name, GetLastError());
+            if (!fn) continue;
+            HMODULE owner = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(reinterpret_cast<void*>(fn)), &owner);
+            wchar_t path[MAX_PATH] = L"";
+            if (owner) GetModuleFileNameW(owner, path, MAX_PATH);
+            std::wstring lower = path;
+            for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+            EXPECT(owner != c.proxy, "%s!%s points back into the proxy", c.dll, c.name);
+            EXPECT(lower.find(L"\\system32\\") != std::wstring::npos, "%s!%s resolved into %ls, expected System32",
+                   c.dll, c.name, path);
+        }
+    }};
 
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);

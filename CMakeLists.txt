@@ -36,6 +36,7 @@ enable_language(RC)
 # Static CRT: the game folder must not need the VC++ redistributable.
 set_property(TARGET gw_core wrapper_core_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_compile_options(gw_core PRIVATE /W4 /permissive- /EHsc)
+target_compile_definitions(gw_core PRIVATE _CRT_SECURE_NO_WARNINGS)  # strncpy into fixed, zero-filled fields is intended
 
 set(GW_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated" CACHE PATH
     "Output of tools/gen_exports.py (full export tables with forwarders)")
@@ -53,6 +54,12 @@ function(gw_proxy name)
   set_property(TARGET ${name} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   if(EXISTS "${GW_GENERATED_DIR}/${name}/exports.h")
     target_include_directories(${name} PRIVATE "${GW_GENERATED_DIR}/${name}")
+    # ARM64EC link.exe tries to resolve each forwarder target as an "EC Symbol"
+    # and fails with LNK2001 (seen in CI, Dec 2026), although a forwarder is
+    # only a string in the export table. /FORCE:UNRESOLVED lets the link finish;
+    # tools/check_dlls.py and the forwarded_exports smoke test verify that every
+    # forwarder is present and reaches the real System32 DLL.
+    target_link_options(${name} PRIVATE /FORCE:UNRESOLVED /IGNORE:4088,4006)
     message(STATUS "${name}: using generated export table")
   else()
     target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}/wrapper/fallback/${name}")
