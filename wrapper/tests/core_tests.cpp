@@ -210,6 +210,9 @@ TEST(policy_unknown_export) {
 TEST(hr_names_and_meanings) {
     CHECK_EQ(std::string(HrName(0x887A0006)), std::string("DXGI_ERROR_DEVICE_HUNG"));
     CHECK_EQ(std::string(HrName(0x12345678)), std::string(""));
+    // Values from winerror.h; 0x887A002B was once mislabelled here.
+    CHECK_EQ(std::string(HrName(0x887A002D)), std::string("DXGI_ERROR_SDK_COMPONENT_MISSING"));
+    CHECK_EQ(std::string(HrName(0x887A002B)), std::string("DXGI_ERROR_ACCESS_DENIED"));
     CHECK(std::string(HrMeaning(0x887A0006)).find("too long") != std::string::npos);
     CHECK_EQ(std::string(HrMeaning(0)), std::string(""));
 }

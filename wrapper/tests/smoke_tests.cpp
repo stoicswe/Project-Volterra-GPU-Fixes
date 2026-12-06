@@ -220,7 +220,10 @@ std::map<std::string, Scenario> Scenarios() {
         auto dbg = p.Get<PFN_Dbg>(p.d3d12, "D3D12GetDebugInterface");
         void* d = nullptr;
         hr = dbg ? dbg(__uuidof(ID3D12Debug), &d) : E_FAIL;
-        EXPECT(SUCCEEDED(hr) || hr == E_NOINTERFACE, "GetDebugInterface 0x%08lX", hr);
+        // DXGI_ERROR_SDK_COMPONENT_MISSING: the debug layer (Graphics Tools) isn't
+        // installed, as on CI runners. The proxy must pass that answer through.
+        EXPECT(SUCCEEDED(hr) || hr == E_NOINTERFACE || hr == static_cast<HRESULT>(0x887A002D),
+               "GetDebugInterface 0x%08lX", hr);
         if (d) static_cast<IUnknown*>(d)->Release();
         ID3D12Device* dev = CreateD3D12(p);  // still usable afterwards
         if (dev) dev->Release();

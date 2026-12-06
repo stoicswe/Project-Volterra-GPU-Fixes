@@ -57,7 +57,8 @@ const char* HrName(uint32_t hr) {
         case 0x887A0006: return "DXGI_ERROR_DEVICE_HUNG";
         case 0x887A0007: return "DXGI_ERROR_DEVICE_RESET";
         case 0x887A0020: return "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
-        case 0x887A002B: return "DXGI_ERROR_SDK_COMPONENT_MISSING";
+        case 0x887A002B: return "DXGI_ERROR_ACCESS_DENIED";
+        case 0x887A002D: return "DXGI_ERROR_SDK_COMPONENT_MISSING";
         default: return "";
     }
 }
@@ -70,7 +71,7 @@ const char* HrMeaning(uint32_t hr) {
         case 0x887A0020: return "the graphics driver hit an internal error";
         case 0x8007000E: return "out of memory";
         case 0x887A0004: return "this GPU/driver doesn't support what was asked";
-        case 0x887A002B: return "a required DirectX component (e.g. Agility SDK) is missing";
+        case 0x887A002D: return "a required DirectX component (debug layer or Agility SDK) is not installed";
         default: return "";
     }
 }
