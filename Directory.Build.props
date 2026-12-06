@@ -1,0 +1,9 @@
+<Project>
+  <!-- This repository uses SHA-256 git objects. .NET's source-link task
+       (Microsoft.Build.Tasks.Git) can't read those and fails every build with
+       "Unsupported repository extension 'objectformat'", so turn it off. -->
+  <PropertyGroup>
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+</Project>
