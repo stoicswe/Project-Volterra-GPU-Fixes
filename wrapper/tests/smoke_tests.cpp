@@ -701,6 +701,7 @@ std::map<std::string, Scenario> Scenarios() {
             }
             EXPECT(LogHas(L"dxgi", "memoryWatch=1"), "rule not logged");
             EXPECT(!LogHas(L"dxgi", "memory watch: no adapter found"), "no adapter for the swap chain");
+            EXPECT(LogHas(L"dxgi", "memory watch: watching the adapter found through the "), "watch did not start");
             EXPECT(!LogHas(L"dxgi", "CAUGHT"), "memory watch faulted");
         }};
 

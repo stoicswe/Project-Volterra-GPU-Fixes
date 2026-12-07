@@ -117,41 +117,64 @@ bool g_memAdapterTried = false;
 ULONGLONG g_nextMemPoll = 0;
 MemoryAlarm g_memAlarm;
 
-IDXGIAdapter3* AdapterOf(void* sc) {
+IDXGIAdapter3* ByLuid(IDXGISwapChain* chain, ID3D12Device* dev) {
+    IDXGIAdapter3* a3 = nullptr;
+    IDXGIFactory4* f = nullptr;
+    if (SUCCEEDED(chain->GetParent(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&f))) && f) {
+        f->EnumAdapterByLuid(dev->GetAdapterLuid(), __uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+        f->Release();
+    }
+    return a3;
+}
+
+// Finds the adapter a swap chain presents from. Tries, in order: its output,
+// a D3D11 device, a D3D12 device or queue (by LUID), and last the factory's
+// first adapter (the Dev Kit has a single GPU). `how` says which worked.
+IDXGIAdapter3* AdapterOf(void* sc, const char** how) {
     IDXGIAdapter3* a3 = nullptr;
     auto* chain = static_cast<IDXGISwapChain*>(sc);
     IDXGIOutput* out = nullptr;
     if (SUCCEEDED(chain->GetContainingOutput(&out)) && out) {
         out->GetParent(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
         out->Release();
+        if (a3) { *how = "output"; return a3; }
     }
-    if (!a3) {  // D3D11 swap chains: the device knows its adapter
-        IDXGIDevice* dev = nullptr;
-        if (SUCCEEDED(chain->GetDevice(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dev))) && dev) {
-            IDXGIAdapter* a = nullptr;
-            if (SUCCEEDED(dev->GetAdapter(&a)) && a) {
-                a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
-                a->Release();
-            }
+    IDXGIDevice* dxgiDev = nullptr;
+    if (SUCCEEDED(chain->GetDevice(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDev))) && dxgiDev) {
+        IDXGIAdapter* a = nullptr;
+        if (SUCCEEDED(dxgiDev->GetAdapter(&a)) && a) {
+            a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+            a->Release();
+        }
+        dxgiDev->Release();
+        if (a3) { *how = "D3D11 device"; return a3; }
+    }
+    ID3D12Device* dev = nullptr;
+    if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&dev))) && dev) {
+        a3 = ByLuid(chain, dev);
+        dev->Release();
+        if (a3) { *how = "D3D12 device"; return a3; }
+    }
+    ID3D12CommandQueue* q = nullptr;
+    if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) && q) {
+        if (SUCCEEDED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&dev))) && dev) {
+            a3 = ByLuid(chain, dev);
             dev->Release();
         }
+        q->Release();
+        if (a3) { *how = "D3D12 queue"; return a3; }
     }
-    if (!a3) {  // D3D12 swap chains: queue -> device LUID -> the swap chain's factory
-        ID3D12CommandQueue* q = nullptr;
-        if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) && q) {
-            ID3D12Device* dev = nullptr;
-            if (SUCCEEDED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&dev))) && dev) {
-                IDXGIFactory4* f = nullptr;
-                if (SUCCEEDED(chain->GetParent(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&f))) && f) {
-                    f->EnumAdapterByLuid(dev->GetAdapterLuid(), __uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
-                    f->Release();
-                }
-                dev->Release();
-            }
-            q->Release();
+    IDXGIFactory1* f = nullptr;
+    if (SUCCEEDED(chain->GetParent(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f))) && f) {
+        IDXGIAdapter1* a = nullptr;
+        if (SUCCEEDED(f->EnumAdapters1(0, &a)) && a) {
+            a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+            a->Release();
         }
+        f->Release();
+        if (a3) { *how = "first adapter"; return a3; }
     }
-    return a3;
+    return nullptr;
 }
 
 void PollMemory(void* sc) {
@@ -162,8 +185,10 @@ void PollMemory(void* sc) {
         g_nextMemPoll = now + 1000;
         if (!g_memAdapterTried) {
             g_memAdapterTried = true;
-            g_memAdapter = AdapterOf(sc);
-            if (!g_memAdapter) Log("memory watch: no adapter found for this swap chain; memory use is not watched");
+            const char* how = "";
+            g_memAdapter = AdapterOf(sc, &how);
+            if (g_memAdapter) Log("memory watch: watching the adapter found through the %s", how);
+            else Log("memory watch: no adapter found for this swap chain; memory use is not watched");
         }
         a = g_memAdapter;
     }
