@@ -55,7 +55,7 @@ std::wstring Lower(std::wstring s) {
 
 std::wstring ModulePath(HMODULE m) {
     wchar_t p[MAX_PATH] = L"";
-    if (m) GetModuleFileNameW(m, p, MAX_PATH);
+    GetModuleFileNameW(m, p, MAX_PATH);  // nullptr: the exe
     return p;
 }
 
