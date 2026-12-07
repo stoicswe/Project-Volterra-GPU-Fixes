@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <stdio.h>
 #include <d3d11_4.h>
+#include <d3d11on12.h>
+#include <d3d12.h>
 
 #include "../common/gw.h"
 #include "../common/reset_guard_win.h"
@@ -103,6 +105,89 @@ void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, I
         gw::Log("device-removed watch skipped; the game is unaffected");
 }
 
+// d3d11On12 rule: a hardware D3D11 device is created as D3D11On12 on top of a
+// D3D12 device and direct queue, so the game's D3D11 work runs on the D3D12
+// driver instead of the D3D11 one (a different, often better maintained code
+// path on Qualcomm). Returns false when it couldn't (then the caller makes a
+// normal device, so the rule can never stop a game from starting).
+bool CreateVia12(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, UINT flags, const D3D_FEATURE_LEVEL* levels,
+                 UINT numLevels, ID3D11Device** device, D3D_FEATURE_LEVEL* gotLevel, ID3D11DeviceContext** context,
+                 HRESULT* result) {
+    if (!gw::GetConfig().d3d11On12 || (type != D3D_DRIVER_TYPE_HARDWARE && type != D3D_DRIVER_TYPE_UNKNOWN))
+        return false;
+    if (!device && !context && !gotLevel) return false;  // a feature-level probe: answer it the normal way
+    using PFN12 = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+    using PFN11on12 = HRESULT(WINAPI*)(IUnknown*, UINT, const D3D_FEATURE_LEVEL*, UINT, IUnknown* const*, UINT, UINT,
+                                       ID3D11Device**, ID3D11DeviceContext**, D3D_FEATURE_LEVEL*);
+    static auto create12 = gw::RealProc<PFN12>(L"d3d12.dll", "D3D12CreateDevice");
+    static auto create11on12 = Real<PFN11on12>("D3D11On12CreateDevice");
+    if (!create12 || !create11on12) {
+        gw::Log("d3d11On12: D3D12 or D3D11On12 not available; using a normal D3D11 device");
+        return false;
+    }
+    bool ok = false;
+    gw::Guard("d3d11On12", [&] {
+        ID3D12Device* d12 = nullptr;
+        HRESULT hr = create12(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&d12));
+        if (FAILED(hr) || !d12) {
+            gw::Log("d3d11On12: D3D12CreateDevice -> 0x%08lX %s; using a normal D3D11 device", hr,
+                    gw::HrName(static_cast<uint32_t>(hr)));
+            return;
+        }
+        D3D12_COMMAND_QUEUE_DESC qd = {};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ID3D12CommandQueue* queue = nullptr;
+        hr = d12->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&queue));
+        if (FAILED(hr) || !queue) {
+            gw::Log("d3d11On12: CreateCommandQueue -> 0x%08lX; using a normal D3D11 device", hr);
+            d12->Release();
+            return;
+        }
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        D3D_FEATURE_LEVEL fl = (D3D_FEATURE_LEVEL)0;
+        IUnknown* queues[] = {queue};
+        // The debug flag would need the D3D12 debug layer; drop it rather than fail.
+        UINT f = flags & ~static_cast<UINT>(D3D11_CREATE_DEVICE_DEBUG);
+        hr = create11on12(d12, f, levels, numLevels, queues, 1, 0, &dev, &ctx, &fl);
+        queue->Release();  // D3D11On12 keeps its own references to the queue and device
+        d12->Release();
+        if (FAILED(hr) || !dev) {
+            gw::Log("d3d11On12: D3D11On12CreateDevice -> 0x%08lX %s; using a normal D3D11 device", hr,
+                    gw::HrName(static_cast<uint32_t>(hr)));
+            if (ctx) ctx->Release();
+            if (dev) dev->Release();
+            return;
+        }
+        gw::Log("d3d11On12: the game's DirectX 11 device runs on DirectX 12 (FL=0x%X)", fl);
+        if (gotLevel) *gotLevel = fl;
+        if (device) *device = dev; else dev->Release();
+        if (context) *context = ctx; else if (ctx) ctx->Release();
+        *result = S_OK;
+        ok = true;
+    });
+    return ok;
+}
+
+// Swap chain for a device made by CreateVia12, through the device's own factory.
+HRESULT SwapChainFor(ID3D11Device* device, const DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain) {
+    HRESULT hr = E_FAIL;
+    IDXGIDevice* dxgi = nullptr;
+    if (FAILED(device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi)))) return E_NOINTERFACE;
+    IDXGIAdapter* adapter = nullptr;
+    if (SUCCEEDED(dxgi->GetAdapter(&adapter))) {
+        IDXGIFactory* factory = nullptr;
+        if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory)))) {
+            DXGI_SWAP_CHAIN_DESC d = *desc;
+            hr = factory->CreateSwapChain(device, &d, swapChain);
+            factory->Release();
+        }
+        adapter->Release();
+    }
+    dxgi->Release();
+    return hr;
+}
+
 }  // namespace
 
 extern "C" {
@@ -120,7 +205,12 @@ HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE ty
         if (context) *context = nullptr;
         return static_cast<HRESULT>(0x887A0004);  // DXGI_ERROR_UNSUPPORTED
     }
-    HRESULT hr = gw::CallReal(
+    HRESULT hr = E_FAIL;
+    if (CreateVia12(adapter, type, flags, levels, numLevels, device, gotLevel, context, &hr)) {
+        AfterDevice(hr, "D3D11CreateDevice (via D3D11On12)", type, flags, device, gotLevel);
+        return hr;
+    }
+    hr = gw::CallReal(
         "D3D11CreateDevice", real != nullptr,
         [&] { return real(adapter, type, software, flags, levels, numLevels, sdk, device, gotLevel, context); },
         {reinterpret_cast<void**>(device), reinterpret_cast<void**>(context)});
@@ -150,6 +240,32 @@ HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
                     scDesc->BufferDesc.Height, scDesc->BufferDesc.Format, scDesc->BufferCount, scDesc->Windowed,
                     scDesc->SwapEffect);
         });
+    // d3d11On12 with a swap chain: device first, then the swap chain on it.
+    // If the swap chain fails, drop the device and make both the normal way.
+    if (scDesc && swapChain) {
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        D3D_FEATURE_LEVEL fl = (D3D_FEATURE_LEVEL)0;
+        HRESULT hr12 = E_FAIL;
+        if (CreateVia12(adapter, type, flags, levels, numLevels, &dev, &fl, &ctx, &hr12)) {
+            IDXGISwapChain* sc = nullptr;
+            HRESULT shr = E_FAIL;
+            gw::Guard("d3d11On12 swap chain", [&] { shr = SwapChainFor(dev, scDesc, &sc); });
+            if (SUCCEEDED(shr) && sc) {
+                *swapChain = sc;
+                if (device) *device = dev; else dev->Release();
+                if (context) *context = ctx; else ctx->Release();
+                if (gotLevel) *gotLevel = fl;
+                AfterDevice(S_OK, "D3D11CreateDeviceAndSwapChain (via D3D11On12)", type, flags, device, gotLevel);
+                gw::HookSwapChain(sc);
+                return S_OK;
+            }
+            gw::Log("d3d11On12: swap chain -> 0x%08lX %s; using a normal D3D11 device", shr,
+                    gw::HrName(static_cast<uint32_t>(shr)));
+            ctx->Release();
+            dev->Release();
+        }
+    }
     HRESULT hr = gw::CallReal(
         "D3D11CreateDeviceAndSwapChain", real != nullptr,
         [&] {

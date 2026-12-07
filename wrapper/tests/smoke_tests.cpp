@@ -11,6 +11,7 @@
 // [untested] Written against the Windows SDK; first run is in CI.
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11on12.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
@@ -327,6 +328,87 @@ std::map<std::string, Scenario> Scenarios() {
                    c.dll, c.name, path);
         }
     }};
+
+    // d3d11On12: a D3D11 game gets a D3D11On12 device (on the D3D12 driver),
+    // both from D3D11CreateDevice and D3D11CreateDeviceAndSwapChain, and the
+    // swap chain made on it presents and resizes.
+    s["d3d11on12_device_and_swap_chain"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "level": 4, "rules": {"d3d11On12": true, "presentFixes": true, "frameCap": 60}})",
+        [](Proxies& p, const std::wstring&) {
+            using PFN_Create = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
+                                                UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+            using PFN_CreateSc = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
+                                                  UINT, UINT, const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
+                                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+            IDXGIAdapter* warp = WarpAdapter(p);
+            auto create = p.Get<PFN_Create>(p.d3d11, "D3D11CreateDevice");
+            auto createSc = p.Get<PFN_CreateSc>(p.d3d11, "D3D11CreateDeviceAndSwapChain");
+            if (!warp || !create || !createSc) return;
+
+            ID3D11Device* dev = nullptr;
+            ID3D11DeviceContext* ctx = nullptr;
+            D3D_FEATURE_LEVEL fl = (D3D_FEATURE_LEVEL)0;
+            HRESULT hr = create(warp, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                D3D11_SDK_VERSION, &dev, &fl, &ctx);
+            EXPECT(SUCCEEDED(hr) && dev && ctx, "D3D11CreateDevice 0x%08lX", hr);
+            if (dev) {
+                ID3D11On12Device* on12 = nullptr;
+                EXPECT(SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11On12Device), reinterpret_cast<void**>(&on12))),
+                       "the device is not a D3D11On12 device");
+                if (on12) on12->Release();
+                EXPECT(fl >= D3D_FEATURE_LEVEL_11_0, "feature level 0x%X", fl);
+                dev->Release();
+            }
+            if (ctx) ctx->Release();
+
+            HWND window = CreateWindowExW(0, L"STATIC", L"volterra 11on12", WS_OVERLAPPEDWINDOW, 0, 0, 160, 120, nullptr,
+                                          nullptr, GetModuleHandleW(nullptr), nullptr);
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            DXGI_SWAP_CHAIN_DESC sd = {};
+            sd.BufferCount = 2;
+            sd.BufferDesc.Width = 64;
+            sd.BufferDesc.Height = 64;
+            sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd.OutputWindow = window;
+            sd.SampleDesc.Count = 1;
+            sd.Windowed = TRUE;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            IDXGISwapChain* sc = nullptr;
+            dev = nullptr;
+            ctx = nullptr;
+            hr = createSc(warp, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev,
+                          nullptr, &ctx);
+            EXPECT(SUCCEEDED(hr) && sc && dev, "D3D11CreateDeviceAndSwapChain 0x%08lX", hr);
+            if (sc && dev && ctx) {
+                ID3D11Texture2D* back = nullptr;
+                ID3D11RenderTargetView* rtv = nullptr;
+                if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)))) {
+                    dev->CreateRenderTargetView(back, nullptr, &rtv);
+                    back->Release();
+                }
+                const float color[4] = {0.2f, 0.4f, 0.6f, 1.0f};
+                for (int i = 0; i < 3; ++i) {
+                    if (rtv) ctx->ClearRenderTargetView(rtv, color);
+                    hr = sc->Present(0, 0);
+                    EXPECT(PresentOk(hr), "Present %d 0x%08lX", i, hr);
+                }
+                if (rtv) rtv->Release();
+                ctx->ClearState();
+                ctx->Flush();
+                hr = sc->ResizeBuffers(0, 128, 96, DXGI_FORMAT_UNKNOWN, 0);
+                EXPECT(SUCCEEDED(hr), "ResizeBuffers 0x%08lX", hr);
+                hr = sc->Present(0, 0);
+                EXPECT(PresentOk(hr), "Present after resize 0x%08lX", hr);
+            }
+            if (sc) sc->Release();
+            if (ctx) ctx->Release();
+            if (dev) dev->Release();
+            if (window) DestroyWindow(window);
+            warp->Release();
+            EXPECT(LogHas(L"d3d11", "runs on DirectX 12"), "d3d11On12 not logged");
+            EXPECT(LogHas(L"d3d11", "D3D11CreateDeviceAndSwapChain (via D3D11On12)"), "swap chain path not taken");
+        }};
 
     // Phase-2 rules. frameCap must space frames; maxFrameLatency adds a
     // frame-latency object, which ResizeBuffers must keep or it fails.

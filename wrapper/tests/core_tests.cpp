@@ -381,6 +381,16 @@ TEST(d3d12_device_rules_are_read) {
     CHECK(w.empty());
 }
 
+TEST(d3d11on12_rule_is_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"level": 2})", &c, &w);
+    CHECK(!c.d3d11On12);
+    ParseConfig(R"({"rules": {"d3d11On12": true}})", &c, &w);
+    CHECK(c.d3d11On12);
+    CHECK(w.empty());
+}
+
 TEST(d3d12_device_rules_bad_values_warn) {
     Config c;
     std::vector<std::string> w;

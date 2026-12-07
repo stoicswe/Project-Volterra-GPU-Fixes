@@ -28,6 +28,7 @@ struct Config {
     int  memoryBudgetPercent = 0;    // report this % of the video memory budget to the game (0 = off, 10-100)
     int  resetGuard = 0;             // after N GPU resets within 60 s, refuse new devices (0 = off, 1-4)
     bool logPipelineErrors = false;  // D3D12: log rejected pipeline states and feature checks
+    bool d3d11On12 = false;          // D3D11 games get a D3D11On12 device (runs on the D3D12 driver)
 };
 
 // Largest gpuwrap.json we read. Bigger files are read up to this size and a warning is added.

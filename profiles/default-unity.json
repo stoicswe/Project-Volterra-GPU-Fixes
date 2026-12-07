@@ -95,7 +95,7 @@
       "emulation": "strict"
     },
     {
-      "label": "Run DirectX 11 through Microsoft's D3D11On12 layer",
+      "label": "Also run the graphics through DirectX 12",
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
       "wrapper": {

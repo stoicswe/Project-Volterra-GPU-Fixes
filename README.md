@@ -113,7 +113,7 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 | 1 | `-force-d3d11 -gpuCulling false`, 60 FPS cap, 1 queued frame, Present crash guard, reset guard, memory watch, pipeline logging |
 | 2 | + D3D12 copy queues made direct, feature masking |
 | 3 | + upload splitting, 70% memory budget |
-| 4 | + D3D11 through D3D11On12 |
+| 4 | + D3D11 through D3D11On12 (`d3d11On12` rule) |
 
 Engine defaults (`default-unity.json`, `default-unreal.json`, `default-generic.json`) follow the same idea: start with crash protection, then move the game off Qualcomm's D3D12 driver (`-force-d3d11` for Unity, `-dx11` for Unreal from level 2), then split work and limit memory. Their last level adds Windows on Arm's strict x64 emulation (`"emulation": "strict"`: Strict execution + Strict multi-core operation), which also helps 32-bit games that can't use the wrapper. It is slower, so it is only used when everything else failed. Presets and flag names are in `EmulationSettings.cs`.
 
@@ -131,6 +131,7 @@ Rules are general, chosen by failure class rather than per game. All are off unl
 | `copyQueueToDirect` | D3D12 copy queues, allocators and command lists are created as direct ones | Crashes in texture uploads on copy queues (Unity UUM-115028 and similar) |
 | `resetGuard` | After N GPU resets within 60 s (also across restarts of the game), refuses new hardware devices until the minute has passed. WARP/software devices and capability probes still work. On at every level with N=2 | Repeated GPU timeouts: Windows blue-screens on the 5th in a minute |
 | `logPipelineErrors` | Logs every rejected pipeline state with a summary, and each feature check (first time, and every failure). Observes only | Shader/pipeline rejections, "GPU not supported" |
+| `d3d11On12` | A hardware D3D11 device (from `D3D11CreateDevice` or `D3D11CreateDeviceAndSwapChain`) is created as D3D11On12 on a D3D12 device and direct queue, so D3D11 games run on Qualcomm's D3D12 driver. Falls back to a normal device if any step fails; the debug flag is dropped | Crashes or freezes inside the D3D11 driver |
 | `maxListsPerSubmit` | D3D12: one `ExecuteCommandLists` call with many lists becomes several calls of at most N, same order, same queue. Each call is a point where Windows can switch GPU work. On at level 3+ with 4 | One huge submission holding the GPU long enough to time out |
 | `memoryWatch` | About once a second (from `Present`), logs `MEMORY HIGH` at 75% and `MEMORY CRITICAL` at 90% of the video memory budget; Game Fixer uses the critical line to explain a crash as running out of memory. On at every level | Freezes and resets from running out of the shared memory |
 | `memoryBudgetPercent` | Games that ask how much video memory they may use (`QueryVideoMemoryInfo`) are told this share of the real budget; logs when a game goes over it. On at level 3+ with 70 | The GPU shares the PC's RAM: engines that fill the whole budget push Windows into paging, then stalls, timeouts and "out of memory" resets |
