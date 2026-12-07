@@ -295,4 +295,105 @@ public class CrashDetectorTests
         Assert.True(v.Crashed);
         Assert.False(v.WrapperSuspect);
     }
+
+    private static string WritePlayerLog(TestEnv env, GameInfo g, string text)
+    {
+        var dir = env.Detector().UnityLogDir(g.UnityCompany!, g.UnityProduct!);
+        Directory.CreateDirectory(dir);
+        var log = Path.Combine(dir, "Player.log");
+        File.WriteAllText(log, text);
+        return log;
+    }
+
+    // From a real PEAK report: the game ran 3.5 s with our DLLs, exit code
+    // unknown, and Player.log was still the one from the run before.
+    [Fact]
+    public void UnityGameThatNeverWroteItsLogBlamesTheWrapper()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        var log = WritePlayerLog(env, g, "old run\n");
+        File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddHours(-1));
+
+        var v = env.Detector().Evaluate(Run(g, null, seconds: 3.5));
+        Assert.True(v.Crashed, v.Detail);
+        Assert.True(v.WrapperSuspect, "a game that never got to its log with our DLLs present must turn the wrapper off");
+        Assert.Contains("before it wrote its log", v.Reason);
+    }
+
+    [Fact]
+    public void QuickExitWithoutOurDllsIsNotBlamedOnUs()
+    {
+        var (env, g) = Setup(wrapped: false);
+        using var _ = env;
+        var v = env.Detector().Evaluate(Run(g, null, seconds: 3.5));
+        Assert.False(v.WrapperSuspect, v.Detail);
+    }
+
+    [Fact]
+    public void QuickExitAfterUnityStartedIsNotBlamedOnUs()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        WritePlayerLog(env, g, "Initialize engine version: 6000.3.15f1\n");
+        var v = env.Detector().Evaluate(Run(g, null, seconds: 3.5));
+        Assert.False(v.WrapperSuspect, v.Detail);
+    }
+
+    [Fact]
+    public void QuickExitWithCodeZeroIsALauncherHandingOver()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        var v = env.Detector().Evaluate(Run(g, 0, seconds: 3.5));
+        Assert.False(v.Crashed, v.Detail);
+    }
+
+    [Fact]
+    public void QuickExitIsNotBlamedOnUsWhenTheWrapperLogged()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        var dir = env.Layout.WrapperLogDirFor(g.ExePath!);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "d3d11.log"), "D3D11CreateDevice -> 0x00000000 S_OK\n");
+        var v = env.Detector().Evaluate(Run(g, null, seconds: 3.5));
+        Assert.False(v.WrapperSuspect, v.Detail);
+    }
+
+    // Also from that report: Player.log stopped right after a graphics setting changed.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public void PlayerLogEndingMidGameIsAFreeze(int? exit)
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        WritePlayerLog(env, g, "Transitioning to SettingsPage\nRenderScaleSetting changed\nShadowDistanceSettings changed\n");
+        var v = env.Detector().Evaluate(Run(g, exit, seconds: 300));
+        Assert.True(v.Crashed, v.Detail);
+        Assert.False(v.WrapperSuspect);
+        Assert.Contains("may have frozen", v.Reason);
+        Assert.Contains("ShadowDistanceSettings changed", v.Reason);
+    }
+
+    [Theory]
+    [InlineData("Input System module state changed to: ShutdownInProgress.\n")]
+    [InlineData("Cleanup mono\n")]
+    public void PlayerLogWithShutdownLinesIsNotAFreeze(string ending)
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        WritePlayerLog(env, g, "ShadowDistanceSettings changed\n" + ending);
+        Assert.False(env.Detector().Evaluate(Run(g, 1, seconds: 300)).Crashed);
+    }
+
+    [Fact]
+    public void ExitCodeZeroIsNeverAFreeze()
+    {
+        var (env, g) = Setup();
+        using var _ = env;
+        WritePlayerLog(env, g, "ShadowDistanceSettings changed\n");
+        Assert.False(env.Detector().Evaluate(Run(g, 0, seconds: 300)).Crashed);
+    }
 }

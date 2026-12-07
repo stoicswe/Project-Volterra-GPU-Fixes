@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using Microsoft.Win32.SafeHandles;
 using System.Windows.Forms;
 using GameFixer.Fixing;
 using GameFixer.Platform;
@@ -23,7 +24,8 @@ public sealed class CrashWatcher : ApplicationContext
 {
     public const string StopEventName = @"Local\GameFixer.Watcher.Stop";
 
-    private sealed record Running(GameInfo Game, Process Process, DateTime StartUtc);
+    /// <param name="Handle">Opened when the game was first seen, so its exit code stays readable.</param>
+    private sealed record Running(GameInfo Game, Process Process, SafeProcessHandle? Handle, DateTime StartUtc);
 
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _timer;
@@ -112,8 +114,10 @@ public sealed class CrashWatcher : ApplicationContext
             DateTime start;
             try { start = p.StartTime.ToUniversalTime(); }
             catch (Exception) { start = DateTime.UtcNow; }
-            _running[p.Id] = new Running(g, p, start);
-            AppLog.Info("watcher", $"{g.Name} started (pid {p.Id})");
+            var handle = NativeProcess.Open(p.Id, out var error);
+            _running[p.Id] = new Running(g, p, handle, start);
+            AppLog.Info("watcher", $"{g.Name} started (pid {p.Id})"
+                                   + (handle == null ? $"; can't read its exit code later (error {error})" : ""));
         }
     }
 
@@ -122,15 +126,17 @@ public sealed class CrashWatcher : ApplicationContext
         foreach (var (pid, r) in _running.ToList())
         {
             bool exited;
-            try { exited = r.Process.HasExited; }
+            try { exited = r.Handle != null ? NativeProcess.HasExited(r.Handle) : r.Process.HasExited; }
             catch (Exception) { exited = true; }
             if (!exited) continue;
             _running.Remove(pid);
 
             int? code = null;
-            try { code = r.Process.ExitCode; }
+            try { code = r.Handle != null ? NativeProcess.ExitCode(r.Handle) : r.Process.ExitCode; }
             catch (Exception ex) { AppLog.Warn("watcher", $"{r.Game.Name}: exit code not available", ex); }
+            r.Handle?.Dispose();
             r.Process.Dispose();
+            AppLog.Info("watcher", $"{r.Game.Name} ended (pid {pid}, exit code {(code is int c ? $"0x{unchecked((uint)c):X8}" : "unknown")})");
 
             _service.Reload();
             var run = new GameRun(r.Game, r.StartUtc, DateTime.UtcNow, code);

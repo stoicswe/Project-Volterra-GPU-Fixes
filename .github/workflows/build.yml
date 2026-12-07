@@ -74,6 +74,18 @@ jobs:
       - name: Test wrapper
         run: ctest --test-dir build -C Release --output-on-failure
 
+      # The same tests built as x64 and run under Windows' x64 emulation
+      # against the ARM64EC proxies: the way every x64 game loads them.
+      - name: Test wrapper in an emulated x64 program
+        shell: pwsh
+        run: |
+          cmake -S . -B build-x64 -A x64 -DGW_HOST_TESTS_ONLY=ON "-DGW_PROXY_DIR=${{ github.workspace }}/build/Release"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          cmake --build build-x64 --config Release
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          ctest --test-dir build-x64 -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "x64 tests failed" }
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"

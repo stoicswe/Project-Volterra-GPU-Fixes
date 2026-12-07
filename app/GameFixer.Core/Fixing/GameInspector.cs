@@ -23,7 +23,18 @@ public static class GameInspector
     {
         "UnityCrashHandler64.exe", "UnityCrashHandler32.exe", "CrashReportClient.exe",
         "start_protected_game.exe", "EasyAntiCheat_EOS_Setup.exe",
+        "EpicWebHelper.exe", "UnrealCEFSubProcess.exe", "UE4PrereqSetup_x64.exe", "UEPrereqSetup_x64.exe",
     };
+
+    /// <summary>Warnings already logged by this process; the watcher re-inspects every minute.</summary>
+    private static readonly HashSet<string> Warned = new();
+
+    private static void WarnOnce(string text)
+    {
+        lock (Warned)
+            if (!Warned.Add(text)) return;
+        AppLog.Warn("inspect", text);
+    }
 
     /// <summary>Fills in what we know about the game. Never throws: a folder we
     /// can't read just leaves ExePath null, and the reason is logged.</summary>
@@ -39,7 +50,7 @@ public static class GameInspector
                 Directory.Exists(Path.Combine(g.InstallDir, m)) || File.Exists(Path.Combine(g.InstallDir, m)));
             if (g.ExePath == null)
             {
-                AppLog.Warn("inspect", $"{g.Name}: no game exe found in {g.InstallDir}");
+                WarnOnce($"{g.Name}: no game exe found in {g.InstallDir}");
                 return;
             }
             var dir = Path.GetDirectoryName(g.ExePath)!;
@@ -73,9 +84,30 @@ public static class GameInspector
                 return exe;
             }
         }
-        // [untested] Many non-Unity games keep the real exe in a subfolder
-        // (e.g. Unreal: Binaries\Win64). Phase 3 profiles can name the exe explicitly.
+        // Unreal: the real game is <Project>\Binaries\Win64\<Project>(-Win64-Shipping).exe;
+        // a top-level exe, if any, only starts that one. The proxies must sit next
+        // to the real exe, and the watcher matches it by name.
+        var unreal = UnrealExe(dir);
+        if (unreal != null) return unreal;
         return exes.OrderByDescending(e => new FileInfo(e).Length).FirstOrDefault();
+    }
+
+    private static string? UnrealExe(string dir)
+    {
+        var found = new List<string>();
+        foreach (var project in Directory.EnumerateDirectories(dir))
+        {
+            if (Path.GetFileName(project).Equals("Engine", StringComparison.OrdinalIgnoreCase)) continue;
+            var win64 = Path.Combine(project, "Binaries", "Win64");
+            if (!Directory.Exists(win64)) continue;
+            found.AddRange(Directory.GetFiles(win64, "*.exe")
+                .Where(e => !NotTheGame.Contains(Path.GetFileName(e), StringComparer.OrdinalIgnoreCase)));
+        }
+        return found
+            .OrderByDescending(e => Path.GetFileNameWithoutExtension(e).EndsWith("-Shipping", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(e => new FileInfo(e).Length)
+            .ThenBy(e => e, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
     }
 
     private static void ReadUnityAppInfo(GameInfo g)

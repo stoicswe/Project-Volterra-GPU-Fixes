@@ -130,6 +130,22 @@ public sealed class CrashDetector
         if (code is uint fc && fc != 0 && run.EndUtc - run.StartUtc < FailedStartWindow)
             return new CrashVerdict(true, wrapperFatal, $"closed with an error right after starting (exit code {(int)fc})", Join(detail));
 
+        bool shortRun = run.EndUtc - run.StartUtc < FailedStartWindow;
+        string? playerLog = run.Game.UnityCompany is { } co && run.Game.UnityProduct is { } pr
+            ? Path.Combine(UnityLogDir(co, pr), "Player.log") : null;
+        bool playerLogFresh = playerLog != null && File.Exists(playerLog) && File.GetLastWriteTimeUtc(playerLog) >= run.StartUtc;
+
+        // 4c. A Unity game with our DLLs ended within seconds, not with exit code 0,
+        // and neither Unity nor the wrapper wrote a line. Unity opens Player.log
+        // first thing, so the game never got that far: Windows most likely
+        // refused to load it with our DLLs (the loader's error box, then exit).
+        if (playerLog != null && shortRun && code != 0 && !playerLogFresh && WrapperInstalled(run.Game)
+            && !WrapperWroteSince(wrapperLogDir, run.StartUtc))
+        {
+            detail.Add("Player.log not written and no wrapper log during the run");
+            return new CrashVerdict(true, true, "game closed right after starting, before it wrote its log", Join(detail));
+        }
+
         // 6. Unity crash report or Player.log.
         if (run.Game.UnityCompany is { } company && run.Game.UnityProduct is { } product)
         {
@@ -148,6 +164,19 @@ public sealed class CrashDetector
             {
                 detail.Add($"'Crash!!!' in {log}");
                 return new CrashVerdict(true, false, "Unity crash in Player.log", Join(detail));
+            }
+            // 6b. Player.log stops mid-game (no shutdown lines) and the game didn't
+            // exit with 0: it froze and was closed (Task Manager, power button) or
+            // was killed. The last line says what it was doing, e.g. a settings change.
+            if (playerLogFresh && !shortRun && code != 0)
+            {
+                var tail = Tail(log, 64 * 1024);
+                if (tail != null && !UnityShutdownLines.Any(m => tail.Contains(m, StringComparison.Ordinal)))
+                {
+                    var last = LastLine(tail);
+                    detail.Add($"Player.log ends without shutting down; last line: {last}");
+                    return new CrashVerdict(true, false, $"game stopped without closing normally (it may have frozen); last log line: {last}", Join(detail));
+                }
             }
         }
 
@@ -244,6 +273,48 @@ public sealed class CrashDetector
             }
         }
         return false;
+    }
+
+    /// <summary>Lines Unity writes while quitting normally (Mono and IL2CPP players).</summary>
+    internal static readonly string[] UnityShutdownLines =
+    {
+        "ShutdownInProgress", "Cleanup mono", "Cleanup current backend", "Quitting", "OnApplicationQuit",
+    };
+
+    private static bool WrapperWroteSince(string? dir, DateTime sinceUtc)
+    {
+        try
+        {
+            return dir != null && Directory.Exists(dir)
+                && Directory.EnumerateFiles(dir).Any(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn("crash", $"could not read {dir}", ex);
+            return true;  // can't tell: don't blame the wrapper
+        }
+    }
+
+    private static string? Tail(string path, int bytes)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            fs.Seek(Math.Max(0, fs.Length - bytes), SeekOrigin.Begin);
+            using var sr = new StreamReader(fs);
+            return sr.ReadToEnd();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn("crash", $"could not read {path}", ex);
+            return null;
+        }
+    }
+
+    private static string LastLine(string text)
+    {
+        var line = text.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
+        return line.Length > 160 ? line[..157] + "..." : line;
     }
 
     private static bool TailContains(string path, string text)

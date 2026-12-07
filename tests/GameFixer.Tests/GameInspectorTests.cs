@@ -114,4 +114,37 @@ public class GameInspectorTests
         File.WriteAllText(f, "{ \"something\": 1 }");
         Assert.False(GameInspector.IsOurFile(f, env.System));
     }
+
+    // Unreal games (e.g. It Takes Two) keep the real exe in <Project>\Binaries\Win64.
+    [Fact]
+    public void FindsTheUnrealShippingExe()
+    {
+        using var env = new TestEnv();
+        var dir = Path.Combine(env.Root, "UnrealGame");
+        var win64 = Path.Combine(dir, "Nuts", "Binaries", "Win64");
+        var engine = Path.Combine(dir, "Engine", "Binaries", "Win64");
+        Directory.CreateDirectory(win64);
+        Directory.CreateDirectory(engine);
+        File.WriteAllBytes(Path.Combine(dir, "UnrealGame.exe"), TestEnv.FakeExe(GameInspector.MachineX64));
+        File.WriteAllBytes(Path.Combine(win64, "UnrealGame-Win64-Shipping.exe"), TestEnv.FakeExe(GameInspector.MachineX64));
+        File.WriteAllBytes(Path.Combine(win64, "CrashReportClient.exe"), new byte[100_000]);
+        File.WriteAllBytes(Path.Combine(engine, "Tool.exe"), new byte[100_000]);
+
+        var g = Inspect(env, dir);
+        Assert.Equal(Path.Combine(win64, "UnrealGame-Win64-Shipping.exe"), g.ExePath);
+        Assert.False(g.IsUnity);
+        Assert.True(g.IsX64);
+    }
+
+    [Fact]
+    public void MissingExeIsLoggedOnce()
+    {
+        using var env = new TestEnv();
+        using var log = new LogCapture();
+        var dir = Path.Combine(env.Root, "Empty-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        Inspect(env, dir);
+        Inspect(env, dir);
+        Assert.Equal(1, log.Lines.Count(l => l.Text.Contains("no game exe found")));
+    }
 }

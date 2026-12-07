@@ -33,6 +33,34 @@ if(NOT MSVC)
   return()
 endif()
 
+# End-to-end tests of built proxies, in real processes on WARP:
+#   wrapper_smoke_tests: loads the proxies in child processes, one per scenario.
+#   import_host: an exe that imports the proxies at load time, like a game.
+function(gw_test_programs proxy_dir)
+  add_executable(wrapper_smoke_tests wrapper/tests/smoke_tests.cpp wrapper/tests/vtable_slots.c)
+  add_executable(import_host wrapper/tests/import_host.cpp)
+  foreach(t wrapper_smoke_tests import_host)
+    target_compile_definitions(${t} PRIVATE UNICODE _UNICODE NOMINMAX)
+    set_property(TARGET ${t} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_test(NAME ${t} COMMAND ${t} "${proxy_dir}")
+  endforeach()
+endfunction()
+
+# Games on the Dev Kit are x64 programs running under emulation, while the
+# proxies are ARM64EC. CI builds the test programs a second time as x64
+# (cmake -A x64 -DGW_HOST_TESTS_ONLY=ON -DGW_PROXY_DIR=<ARM64EC build>/Release)
+# and runs them against the ARM64EC proxies, which is what a game does.
+option(GW_HOST_TESTS_ONLY "Build only the test programs and run them against GW_PROXY_DIR" OFF)
+set(GW_PROXY_DIR "" CACHE PATH "Folder with proxies built elsewhere (GW_HOST_TESTS_ONLY)")
+if(GW_HOST_TESTS_ONLY)
+  if(NOT GW_PROXY_DIR)
+    message(FATAL_ERROR "GW_HOST_TESTS_ONLY needs GW_PROXY_DIR")
+  endif()
+  set_property(TARGET gw_core wrapper_core_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  gw_test_programs("${GW_PROXY_DIR}")
+  return()
+endif()
+
 enable_language(RC)
 # Static CRT: the game folder must not need the VC++ redistributable.
 set_property(TARGET gw_core wrapper_core_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -89,9 +117,6 @@ gw_proxy(d3d11)
 gw_proxy(d3d12)
 target_sources(d3d12 PRIVATE wrapper/d3d12/device_hooks.cpp wrapper/d3d12/device_hooks.h)
 
-# End-to-end: loads the built proxies in child processes and drives WARP.
-add_executable(wrapper_smoke_tests wrapper/tests/smoke_tests.cpp wrapper/tests/vtable_slots.c)
-target_compile_definitions(wrapper_smoke_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-set_property(TARGET wrapper_smoke_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+gw_test_programs("$<TARGET_FILE_DIR:d3d12>")
 add_dependencies(wrapper_smoke_tests dxgi d3d11 d3d12)
-add_test(NAME wrapper_smoke_tests COMMAND wrapper_smoke_tests "$<TARGET_FILE_DIR:d3d12>")
+add_dependencies(import_host dxgi d3d11 d3d12)
