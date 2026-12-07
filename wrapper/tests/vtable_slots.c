@@ -25,6 +25,7 @@ CHECK_SLOT(IDXGISwapChain3Vtbl, ResizeBuffers1, 39);
 CHECK_SLOT(IDXGIAdapter3Vtbl, QueryVideoMemoryInfo, 14);
 
 /* device_hooks.cpp */
+CHECK_SLOT(ID3D12CommandQueueVtbl, ExecuteCommandLists, 10);
 CHECK_SLOT(ID3D12DeviceVtbl, CreateCommandQueue, 8);
 CHECK_SLOT(ID3D12DeviceVtbl, CreateCommandAllocator, 9);
 CHECK_SLOT(ID3D12DeviceVtbl, CreateGraphicsPipelineState, 10);

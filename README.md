@@ -128,6 +128,7 @@ Rules are general, chosen by failure class rather than per game. All are off unl
 | `copyQueueToDirect` | D3D12 copy queues, allocators and command lists are created as direct ones | Crashes in texture uploads on copy queues (Unity UUM-115028 and similar) |
 | `resetGuard` | After N GPU resets within 60 s (also across restarts of the game), refuses new hardware devices until the minute has passed. WARP/software devices and capability probes still work. On at every level with N=2 | Repeated GPU timeouts: Windows blue-screens on the 5th in a minute |
 | `logPipelineErrors` | Logs every rejected pipeline state with a summary, and each feature check (first time, and every failure). Observes only | Shader/pipeline rejections, "GPU not supported" |
+| `maxListsPerSubmit` | D3D12: one `ExecuteCommandLists` call with many lists becomes several calls of at most N, same order, same queue. Each call is a point where Windows can switch GPU work. On at level 3+ with 4 | One huge submission holding the GPU long enough to time out |
 | `memoryBudgetPercent` | Games that ask how much video memory they may use (`QueryVideoMemoryInfo`) are told this share of the real budget; logs when a game goes over it. On at level 3+ with 70 | The GPU shares the PC's RAM: engines that fill the whole budget push Windows into paging, then stalls, timeouts and "out of memory" resets |
 | `featureMasking`, `splitUploads`, `d3d11On12` | Not implemented yet; ignored | |
 

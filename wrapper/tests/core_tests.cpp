@@ -15,6 +15,7 @@
 #include "../core/policy.h"
 #include "../core/reset_guard.h"
 #include "../core/memory_budget.h"
+#include "../core/submit_split.h"
 #include "mini_test.h"
 
 using namespace gw;
@@ -574,4 +575,25 @@ TEST(memory_budget_rule_is_read_and_clamped) {
     Config bad;
     ParseConfig(R"({"rules": {"memoryBudgetPercent": 150}})", &bad, &w);
     CHECK_EQ(bad.memoryBudgetPercent, 0);
+}
+
+// ------------------------------------------------------- split submissions --
+TEST(submit_split_counts_calls) {
+    CHECK_EQ(SubmitChunks(10, 4), 3);
+    CHECK_EQ(SubmitChunks(8, 4), 2);
+    CHECK_EQ(SubmitChunks(3, 4), 1);
+    CHECK_EQ(SubmitChunks(10, 0), 1);
+    CHECK_EQ(SubmitChunks(0, 4), 0);
+    CHECK_EQ(SubmitChunks(64, 1), 64);
+}
+
+TEST(submit_split_rule_is_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"maxListsPerSubmit": 4}})", &c, &w);
+    CHECK_EQ(c.maxListsPerSubmit, 4);
+    Config bad;
+    ParseConfig(R"({"rules": {"maxListsPerSubmit": 500}})", &bad, &w);
+    CHECK_EQ(bad.maxListsPerSubmit, 0);
+    CHECK(AnyContains(w, "'maxListsPerSubmit'"));
 }

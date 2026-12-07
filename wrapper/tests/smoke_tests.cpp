@@ -635,6 +635,50 @@ std::map<std::string, Scenario> Scenarios() {
                    "budget %llu is not half of %llu", scaled, realBudget);
         }};
 
+    // maxListsPerSubmit: a 5-list submission becomes 3 calls, and the work
+    // still runs to completion in order.
+    s["large_submission_is_split"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"maxListsPerSubmit": 2}})",
+        [](Proxies& p, const std::wstring&) {
+            ID3D12Device* dev = CreateD3D12(p);
+            if (!dev) return;
+            D3D12_COMMAND_QUEUE_DESC qd = {};
+            ID3D12CommandQueue* q = nullptr;
+            ID3D12CommandAllocator* alloc = nullptr;
+            ID3D12Fence* fence = nullptr;
+            dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q));
+            dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator),
+                                        reinterpret_cast<void**>(&alloc));
+            dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&fence));
+            EXPECT(q && alloc && fence, "queue/allocator/fence");
+            ID3D12GraphicsCommandList* lists[5] = {};
+            for (auto& l : lists) {
+                if (alloc)
+                    dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr,
+                                           __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&l));
+                if (l) l->Close();
+            }
+            EXPECT(lists[4] != nullptr, "CreateCommandList");
+            if (q && fence && lists[4]) {
+                ID3D12CommandList* raw[5];
+                for (int i = 0; i < 5; ++i) raw[i] = lists[i];
+                q->ExecuteCommandLists(5, raw);
+                q->Signal(fence, 1);
+                HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                fence->SetEventOnCompletion(1, ev);
+                EXPECT(WaitForSingleObject(ev, 10000) == WAIT_OBJECT_0, "split submission did not finish");
+                CloseHandle(ev);
+                EXPECT(dev->GetDeviceRemovedReason() == S_OK, "device removed after split submission");
+            }
+            for (auto* l : lists) if (l) l->Release();
+            if (fence) fence->Release();
+            if (alloc) alloc->Release();
+            if (q) q->Release();
+            dev->Release();
+            EXPECT(LogHas(L"d3d12", "split a submission of 5 command lists into 3 (maxListsPerSubmit=2)"),
+                   "split not logged");
+        }};
+
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);
         if (dev) { UseDevice(dev); dev->Release(); }

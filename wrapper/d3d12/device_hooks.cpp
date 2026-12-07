@@ -7,6 +7,7 @@
 
 #include "../common/gw.h"
 #include "../common/vtable_patch.h"
+#include "../core/submit_split.h"
 
 namespace gw {
 namespace {
@@ -26,6 +27,44 @@ constexpr int kCreateCommandQueue1 = 75;   // ID3D12Device9
 constexpr const char* kArea = "device rules";
 
 bool CopyToDirect() { return GetConfig().copyQueueToDirect; }
+int MaxListsPerSubmit() { return GetConfig().maxListsPerSubmit; }
+
+// ------------------------------------------------------- split submissions --
+constexpr int kExecuteCommandLists = 10;  // ID3D12CommandQueue (checked in tests/vtable_slots.c)
+using PFN_Execute = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+std::atomic<int> g_splitLogs{0};
+
+// One ExecuteCommandLists call with many lists becomes several calls of at
+// most maxListsPerSubmit lists, in the same order on the same queue (D3D12
+// runs them in order either way). Each call is a point where Windows can
+// switch to other GPU work, so one huge frame doesn't hold the GPU long
+// enough to time out.
+void STDMETHODCALLTYPE Hook_ExecuteCommandLists(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const* lists) {
+    auto real = reinterpret_cast<PFN_Execute>(OriginalSlot(q, kExecuteCommandLists));
+    if (!real) return;
+    const int max = MaxListsPerSubmit();
+    if (max <= 0 || count <= static_cast<UINT>(max) || !lists) {
+        real(q, count, lists);
+        return;
+    }
+    if (g_splitLogs.fetch_add(1) < 4)
+        Log("%s: split a submission of %u command lists into %d (maxListsPerSubmit=%d)", "device rules", count,
+            SubmitChunks(static_cast<int>(count), max), max);
+    for (UINT at = 0; at < count; at += static_cast<UINT>(max)) {
+        const UINT n = (count - at < static_cast<UINT>(max)) ? count - at : static_cast<UINT>(max);
+        real(q, n, lists + at);
+    }
+}
+
+void HookQueue(void* queue) {
+    if (!queue || MaxListsPerSubmit() <= 0) return;
+    ID3D12CommandQueue* q = nullptr;
+    if (FAILED(static_cast<IUnknown*>(queue)->QueryInterface(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) || !q)
+        return;
+    PatchSlot(q, kExecuteCommandLists, reinterpret_cast<void*>(&Hook_ExecuteCommandLists),
+              "ID3D12CommandQueue::ExecuteCommandLists", "device rules");
+    q->Release();
+}
 bool LogPipelines() { return GetConfig().logPipelineErrors; }
 
 // Logs "<what>: copy -> direct" the first few times, so a log shows the rule
@@ -57,7 +96,9 @@ HRESULT STDMETHODCALLTYPE Hook_CreateCommandQueue(ID3D12Device* d, const D3D12_C
     if (!desc) return real(d, desc, riid, out);
     D3D12_COMMAND_QUEUE_DESC copy = *desc;
     copy.Type = Convert(copy.Type, "command queue");
-    return real(d, &copy, riid, out);
+    HRESULT hr = real(d, &copy, riid, out);
+    if (SUCCEEDED(hr) && out && *out) Guard("hook queue", [&] { HookQueue(*out); });
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE Hook_CreateCommandQueue1(ID3D12Device* d, const D3D12_COMMAND_QUEUE_DESC* desc,
@@ -67,7 +108,9 @@ HRESULT STDMETHODCALLTYPE Hook_CreateCommandQueue1(ID3D12Device* d, const D3D12_
     if (!desc) return real(d, desc, creator, riid, out);
     D3D12_COMMAND_QUEUE_DESC copy = *desc;
     copy.Type = Convert(copy.Type, "command queue");
-    return real(d, &copy, creator, riid, out);
+    HRESULT hr = real(d, &copy, creator, riid, out);
+    if (SUCCEEDED(hr) && out && *out) Guard("hook queue", [&] { HookQueue(*out); });
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE Hook_CreateCommandAllocator(ID3D12Device* d, D3D12_COMMAND_LIST_TYPE type, REFIID riid,
@@ -202,21 +245,28 @@ T* As(IUnknown* obj) {
 
 bool DeviceRulesActive() {
     const Config& c = GetConfig();
-    return c.copyQueueToDirect || c.logPipelineErrors;
+    return c.copyQueueToDirect || c.logPipelineErrors || c.maxListsPerSubmit > 0;
 }
 
 void HookD3D12Device(IUnknown* device) {
     if (!device || !DeviceRulesActive()) return;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
-        Log("%s: copyQueueToDirect=%d logPipelineErrors=%d", kArea, GetConfig().copyQueueToDirect,
-            GetConfig().logPipelineErrors);
+        Log("%s: copyQueueToDirect=%d logPipelineErrors=%d maxListsPerSubmit=%d", kArea, GetConfig().copyQueueToDirect,
+            GetConfig().logPipelineErrors, GetConfig().maxListsPerSubmit);
     if (!Guard("hook D3D12 device", [&] {
             ID3D12Device* d = As<ID3D12Device>(device);
             if (!d) return;
-            if (CopyToDirect()) {
+            if (CopyToDirect() || MaxListsPerSubmit() > 0) {
                 PatchSlot(d, kCreateCommandQueue, reinterpret_cast<void*>(&Hook_CreateCommandQueue),
                           "ID3D12Device::CreateCommandQueue", kArea);
+                if (auto* d9 = As<ID3D12Device9>(d)) {
+                    PatchSlot(d9, kCreateCommandQueue1, reinterpret_cast<void*>(&Hook_CreateCommandQueue1),
+                              "ID3D12Device9::CreateCommandQueue1", kArea);
+                    d9->Release();
+                }
+            }
+            if (CopyToDirect()) {
                 PatchSlot(d, kCreateCommandAllocator, reinterpret_cast<void*>(&Hook_CreateCommandAllocator),
                           "ID3D12Device::CreateCommandAllocator", kArea);
                 PatchSlot(d, kCreateCommandList, reinterpret_cast<void*>(&Hook_CreateCommandList),
@@ -225,11 +275,6 @@ void HookD3D12Device(IUnknown* device) {
                     PatchSlot(d4, kCreateCommandList1, reinterpret_cast<void*>(&Hook_CreateCommandList1),
                               "ID3D12Device4::CreateCommandList1", kArea);
                     d4->Release();
-                }
-                if (auto* d9 = As<ID3D12Device9>(d)) {
-                    PatchSlot(d9, kCreateCommandQueue1, reinterpret_cast<void*>(&Hook_CreateCommandQueue1),
-                              "ID3D12Device9::CreateCommandQueue1", kArea);
-                    d9->Release();
                 }
             }
             if (LogPipelines()) {

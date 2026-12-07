@@ -60,7 +60,8 @@
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
           "copyQueueToDirect": true,
-          "resetGuard": 2
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4
         }
       }
     },
@@ -83,7 +84,8 @@
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
           "copyQueueToDirect": true,
-          "resetGuard": 2
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4
         }
       }
     }
