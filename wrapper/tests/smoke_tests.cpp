@@ -679,6 +679,31 @@ std::map<std::string, Scenario> Scenarios() {
                    "split not logged");
         }};
 
+    // Research rank 4: GPU capabilities are logged once, whatever the rules.
+    s["capabilities_are_logged"] = {kDefaultConfig, [](Proxies& p, const std::wstring&) {
+        ID3D12Device* dev = CreateD3D12(p);
+        if (dev) dev->Release();
+        EXPECT(LogHas(L"d3d12", "caps: UMA="), "architecture not logged");
+        EXPECT(LogHas(L"d3d12", "caps: renderPassesTier="), "render pass tier not logged");
+        EXPECT(LogHas(L"d3d12", "caps: adapter '"), "adapter not logged");
+        EXPECT(LogHas(L"d3d12", "caps: video memory budget "), "budget not logged");
+    }};
+
+    // memoryWatch: polls the adapter from Present without disturbing it.
+    s["memory_watch_runs_from_present"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"memoryWatch": true}})",
+        [](Proxies& p, const std::wstring&) {
+            SwapSetup sw;
+            if (!sw.Create(p)) return;
+            for (int i = 0; i < 3; ++i) {
+                EXPECT(PresentOk(sw.swapChain->Present(0, 0)), "Present");
+                Sleep(600);  // the watch samples about once a second
+            }
+            EXPECT(LogHas(L"dxgi", "memoryWatch=1"), "rule not logged");
+            EXPECT(!LogHas(L"dxgi", "memory watch: no adapter found"), "no adapter for the swap chain");
+            EXPECT(!LogHas(L"dxgi", "CAUGHT"), "memory watch faulted");
+        }};
+
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);
         if (dev) { UseDevice(dev); dev->Release(); }

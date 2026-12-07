@@ -24,6 +24,7 @@ struct Config {
     bool presentFixes = false;       // a crash inside Present drops the frame instead of the game
     bool copyQueueToDirect = false;  // D3D12 copy queues/lists become direct ones (driver copy-queue crashes)
     int  maxListsPerSubmit = 0;      // D3D12: split ExecuteCommandLists into calls of at most N lists (0 = off, 1-64)
+    bool memoryWatch = false;        // log when video memory use passes 75% / 90% of the budget
     int  memoryBudgetPercent = 0;    // report this % of the video memory budget to the game (0 = off, 10-100)
     int  resetGuard = 0;             // after N GPU resets within 60 s, refuse new devices (0 = off, 1-4)
     bool logPipelineErrors = false;  // D3D12: log rejected pipeline states and feature checks

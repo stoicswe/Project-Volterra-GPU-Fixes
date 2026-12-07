@@ -180,6 +180,8 @@ void ParseObject(const std::string& text, size_t start, bool rules, Config* out,
                 SetBool(key, lit, &out->copyQueueToDirect, w);
             } else if (key == "maxListsPerSubmit") {
                 ReadInt(key, lit, 0, 64, &out->maxListsPerSubmit, w, " (0 = off)");
+            } else if (key == "memoryWatch") {
+                SetBool(key, lit, &out->memoryWatch, w);
             } else if (key == "memoryBudgetPercent") {
                 ReadInt(key, lit, 0, 100, &out->memoryBudgetPercent, w, " (0 = off)");
                 if (out->memoryBudgetPercent > 0 && out->memoryBudgetPercent < 10) {

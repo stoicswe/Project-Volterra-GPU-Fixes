@@ -6,7 +6,7 @@
   "notes": "Used for non-Unity games. There is no universal launch option, so every level relies on the wrapper.",
   "levels": [
     {
-      "label": "Crash logging only",
+      "label": "Crash protection and a 60 FPS cap",
       "launchOptions": "",
       "installWrapper": true,
       "wrapper": {
@@ -18,12 +18,14 @@
           "maxFrameLatency": 1,
           "presentFixes": true,
           "logPipelineErrors": true,
-          "resetGuard": 2
+          "resetGuard": 2,
+          "memoryWatch": true,
+          "frameCap": 60
         }
       }
     },
     {
-      "label": "Add safe driver workarounds and a 60 FPS cap",
+      "label": "Add safe driver workarounds",
       "launchOptions": "",
       "installWrapper": true,
       "wrapper": {
@@ -38,7 +40,8 @@
           "maxFrameLatency": 1,
           "logPipelineErrors": true,
           "copyQueueToDirect": true,
-          "resetGuard": 2
+          "resetGuard": 2,
+          "memoryWatch": true
         }
       }
     },
@@ -61,7 +64,8 @@
           "logPipelineErrors": true,
           "copyQueueToDirect": true,
           "resetGuard": 2,
-          "maxListsPerSubmit": 4
+          "maxListsPerSubmit": 4,
+          "memoryWatch": true
         }
       }
     }

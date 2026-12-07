@@ -597,3 +597,28 @@ TEST(submit_split_rule_is_read) {
     CHECK_EQ(bad.maxListsPerSubmit, 0);
     CHECK(AnyContains(w, "'maxListsPerSubmit'"));
 }
+
+TEST(memory_alarm_warns_on_rising_levels_with_hysteresis) {
+    MemoryAlarm a;
+    const uint64_t b = 1000;
+    CHECK_EQ(a.OnSample(500, b), 0);
+    CHECK_EQ(a.OnSample(760, b), 1);   // high
+    CHECK_EQ(a.OnSample(800, b), 0);   // still high: no repeat
+    CHECK_EQ(a.OnSample(720, b), 0);   // 72%: between clear and high, keep quiet
+    CHECK_EQ(a.OnSample(905, b), 2);   // critical
+    CHECK_EQ(a.OnSample(950, b), 0);
+    CHECK_EQ(a.OnSample(740, b), 0);   // dropped, but not below 70%
+    CHECK_EQ(a.OnSample(780, b), 0);   // so high again is not a new warning
+    CHECK_EQ(a.OnSample(600, b), 0);   // cleared
+    CHECK_EQ(a.OnSample(770, b), 1);   // new episode
+    CHECK_EQ(a.OnSample(10, 0), 0);    // no budget: nothing
+    CHECK_EQ(MemoryAlarm::PercentOf(8ull << 30, 8ull << 30), 100);
+    CHECK_EQ(MemoryAlarm::PercentOf(5, 10), 50);
+}
+
+TEST(memory_watch_rule_is_read) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"memoryWatch": true}})", &c, &w);
+    CHECK(c.memoryWatch);
+}

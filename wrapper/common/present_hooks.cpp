@@ -4,6 +4,7 @@
 
 #include <atomic>
 
+#include "../core/memory_budget.h"
 #include "../core/pacing.h"
 #include "gw.h"
 #include "vtable_patch.h"
@@ -106,6 +107,66 @@ void Pace() {
     PreciseWait(wait);
 }
 
+// ---------------------------------------------------------- memory watch ----
+// About once a second, from Present: how much of its video memory budget the
+// game uses. One adapter query per second keeps the cost negligible.
+SRWLOCK g_memLock = SRWLOCK_INIT;
+IDXGIAdapter3* g_memAdapter = nullptr;  // kept for the life of the process
+bool g_memAdapterTried = false;
+ULONGLONG g_nextMemPoll = 0;
+MemoryAlarm g_memAlarm;
+
+IDXGIAdapter3* AdapterOf(void* sc) {
+    IDXGIAdapter3* a3 = nullptr;
+    auto* chain = static_cast<IDXGISwapChain*>(sc);
+    IDXGIOutput* out = nullptr;
+    if (SUCCEEDED(chain->GetContainingOutput(&out)) && out) {
+        out->GetParent(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+        out->Release();
+    }
+    if (!a3) {  // D3D11 swap chains: the device knows its adapter
+        IDXGIDevice* dev = nullptr;
+        if (SUCCEEDED(chain->GetDevice(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dev))) && dev) {
+            IDXGIAdapter* a = nullptr;
+            if (SUCCEEDED(dev->GetAdapter(&a)) && a) {
+                a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+                a->Release();
+            }
+            dev->Release();
+        }
+    }
+    return a3;
+}
+
+void PollMemory(void* sc) {
+    const ULONGLONG now = GetTickCount64();
+    IDXGIAdapter3* a = nullptr;
+    AcquireSRWLockExclusive(&g_memLock);
+    if (now >= g_nextMemPoll) {
+        g_nextMemPoll = now + 1000;
+        if (!g_memAdapterTried) {
+            g_memAdapterTried = true;
+            g_memAdapter = AdapterOf(sc);
+            if (!g_memAdapter) Log("memory watch: no adapter found for this swap chain; memory use is not watched");
+        }
+        a = g_memAdapter;
+    }
+    ReleaseSRWLockExclusive(&g_memLock);
+    if (!a) return;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (FAILED(a->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return;
+    AcquireSRWLockExclusive(&g_memLock);
+    const int level = g_memAlarm.OnSample(info.CurrentUsage, info.Budget);
+    ReleaseSRWLockExclusive(&g_memLock);
+    if (level > 0) {
+        Log("MEMORY %s: the game uses %llu MB of its %llu MB video memory budget (%d%%)%s",
+            level == 2 ? "CRITICAL" : "HIGH", (unsigned long long)(info.CurrentUsage >> 20),
+            (unsigned long long)(info.Budget >> 20), MemoryAlarm::PercentOf(info.CurrentUsage, info.Budget),
+            level == 2 ? "; stalls, GPU resets or an out-of-memory crash may follow" : "");
+        Breadcrumb(Crumb::Note, info.CurrentUsage >> 20, info.Budget >> 20, level == 2 ? "memory critical" : "memory high");
+    }
+}
+
 template <typename Call>
 HRESULT GuardedPresent(void* sc, UINT flags, Call&& call) {
     const bool test = (flags & DXGI_PRESENT_TEST) != 0;
@@ -136,6 +197,7 @@ HRESULT GuardedPresent(void* sc, UINT flags, Call&& call) {
     if (!test) {
         if (FAILED(hr) && !g_loggedPresentError.exchange(true))
             Log("Present -> 0x%08lX %s: %s", hr, HrName(static_cast<uint32_t>(hr)), HrMeaning(static_cast<uint32_t>(hr)));
+        if (GetConfig().memoryWatch) Guard("memory watch", [&] { PollMemory(sc); });
         const Latency l = Find(sc);
         if (l.waitable) {
             // Blocks until the GPU has room for another frame (maxFrameLatency).
@@ -324,7 +386,8 @@ HRESULT STDMETHODCALLTYPE Hook_ForComposition(IDXGIFactory2* f, IUnknown* dev, c
 INIT_ONCE g_rulesLogOnce = INIT_ONCE_STATIC_INIT;
 BOOL CALLBACK LogRules(PINIT_ONCE, PVOID, PVOID*) {
     const Config& c = GetConfig();
-    Log("present rules: frameCap=%d maxFrameLatency=%d presentFixes=%d", c.frameCap, c.maxFrameLatency, c.presentFixes ? 1 : 0);
+    Log("present rules: frameCap=%d maxFrameLatency=%d presentFixes=%d memoryWatch=%d", c.frameCap, c.maxFrameLatency,
+        c.presentFixes ? 1 : 0, c.memoryWatch ? 1 : 0);
     AcquireSRWLockExclusive(&g_pacerLock);
     g_pacer.SetCap(c.frameCap, QpcFrequency());
     ReleaseSRWLockExclusive(&g_pacerLock);
@@ -335,7 +398,7 @@ BOOL CALLBACK LogRules(PINIT_ONCE, PVOID, PVOID*) {
 
 bool PresentRulesActive() {
     const Config& c = GetConfig();
-    return c.frameCap > 0 || c.maxFrameLatency > 0 || c.presentFixes;
+    return c.frameCap > 0 || c.maxFrameLatency > 0 || c.presentFixes || c.memoryWatch;
 }
 
 void HookFactory(IUnknown* factory) {

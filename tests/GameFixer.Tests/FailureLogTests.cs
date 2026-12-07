@@ -330,6 +330,17 @@ public class FailureLogTests
     }
 
     [Fact]
+    public void CriticalMemoryBeforeACrashIsOutOfMemory()
+    {
+        using var c = new Ctx();
+        File.WriteAllText(Path.Combine(c.WrapperDir, "dxgi.log"),
+            "[12:10:00.000] MEMORY CRITICAL: the game uses 5980 MB of its 6400 MB video memory budget (93%); stalls, GPU resets or an out-of-memory crash may follow\n");
+        var d = c.Check(c.Run(Code(0xC0000005)))!;
+        Assert.Equal(FailureKind.OutOfMemory, d.Kind);
+        Assert.Contains(d.Evidence, e => e.Line.Contains("MEMORY CRITICAL"));
+    }
+
+    [Fact]
     public void FailureRecordSurvivesARestart()
     {
         using var c = new Ctx();

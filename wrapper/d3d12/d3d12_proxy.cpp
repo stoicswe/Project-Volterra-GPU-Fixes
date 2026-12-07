@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <d3d12.h>
+#include <dxgi1_6.h>
 
 #include "../common/gw.h"
 #include "../common/reset_guard_win.h"
@@ -160,6 +161,68 @@ void WatchForRemoval(ID3D12Device* device) {
     }
 }
 
+// Research rank 4: one line per fact that decides which later rules are
+// worth building (render-pass tier, shared memory, preemption, budget).
+// Runs once per process, before any rule hooks the device.
+INIT_ONCE g_capsOnce = INIT_ONCE_STATIC_INIT;
+
+void LogAdapter(ID3D12Device* device) {
+    using PFN_Factory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
+    auto create = gw::RealProc<PFN_Factory2>(L"dxgi.dll", "CreateDXGIFactory2");  // System32, not our proxy
+    IDXGIFactory4* f = nullptr;
+    if (!create || FAILED(create(0, __uuidof(IDXGIFactory4), reinterpret_cast<void**>(&f))) || !f) return;
+    IDXGIAdapter2* a = nullptr;
+    if (SUCCEEDED(f->EnumAdapterByLuid(device->GetAdapterLuid(), __uuidof(IDXGIAdapter2), reinterpret_cast<void**>(&a))) && a) {
+        DXGI_ADAPTER_DESC2 d = {};
+        if (SUCCEEDED(a->GetDesc2(&d)))
+            gw::LogW(L"caps: adapter '%s' vendor 0x%04X device 0x%04X, dedicated %llu MB, shared %llu MB, "
+                     L"graphics preemption %d, compute preemption %d",
+                     d.Description, d.VendorId, d.DeviceId, (unsigned long long)(d.DedicatedVideoMemory >> 20),
+                     (unsigned long long)(d.SharedSystemMemory >> 20), (int)d.GraphicsPreemptionGranularity,
+                     (int)d.ComputePreemptionGranularity);
+        IDXGIAdapter3* a3 = nullptr;
+        if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3))) && a3) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO m = {};
+            if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m)))
+                gw::Log("caps: video memory budget %llu MB, in use %llu MB", (unsigned long long)(m.Budget >> 20),
+                        (unsigned long long)(m.CurrentUsage >> 20));
+            a3->Release();
+        }
+        a->Release();
+    }
+    f->Release();
+}
+
+BOOL CALLBACK LogCapabilities(PINIT_ONCE, PVOID param, PVOID*) {
+    auto* device = static_cast<ID3D12Device*>(param);
+    D3D12_FEATURE_DATA_ARCHITECTURE1 arch = {};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &arch, sizeof(arch))))
+        gw::Log("caps: UMA=%d cacheCoherentUMA=%d tileBasedRenderer=%d isolatedMMU=%d", arch.UMA,
+                arch.CacheCoherentUMA, arch.TileBasedRenderer, arch.IsolatedMMU);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS o = {};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof(o))))
+        gw::Log("caps: resourceBindingTier=%d resourceHeapTier=%d tiledResourcesTier=%d conservativeRaster=%d "
+                "ROVs=%d typedUAVLoadAdditionalFormats=%d", (int)o.ResourceBindingTier, (int)o.ResourceHeapTier,
+                (int)o.TiledResourcesTier, (int)o.ConservativeRasterizationTier, o.ROVsSupported,
+                o.TypedUAVLoadAdditionalFormats);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5 = {};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5))))
+        gw::Log("caps: renderPassesTier=%d raytracingTier=%d", (int)o5.RenderPassesTier, (int)o5.RaytracingTier);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7 = {};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof(o7))))
+        gw::Log("caps: meshShaderTier=%d samplerFeedbackTier=%d", (int)o7.MeshShaderTier, (int)o7.SamplerFeedbackTier);
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = {D3D_SHADER_MODEL_6_6};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))))
+        gw::Log("caps: highest shader model %d.%d", (int)sm.HighestShaderModel >> 4, (int)sm.HighestShaderModel & 0xF);
+    static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_2, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0,
+                                               D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D12_FEATURE_DATA_FEATURE_LEVELS fl = {_countof(levels), levels, D3D_FEATURE_LEVEL_11_0};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &fl, sizeof(fl))))
+        gw::Log("caps: max feature level 0x%X", (int)fl.MaxSupportedFeatureLevel);
+    LogAdapter(device);
+    return TRUE;
+}
+
 void LogAgilitySdk() {
     // Games that ship the D3D12 Agility SDK export D3D12SDKVersion/D3D12SDKPath
     // from their exe; the system d3d12.dll then loads their D3D12Core.dll.
@@ -211,6 +274,15 @@ HRESULT WINAPI Proxy_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL minL
     gw::Log("D3D12CreateDevice(minFL=0x%X, probe=%d) -> 0x%08lX %s", minLevel, device == nullptr, hr,
             gw::HrName(static_cast<uint32_t>(hr)));
     gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, minLevel, "D3D12CreateDevice");
+
+    if (SUCCEEDED(hr) && device && *device)
+        gw::Guard("capability log", [&] {
+            ID3D12Device* d = nullptr;
+            if (SUCCEEDED(static_cast<IUnknown*>(*device)->QueryInterface(__uuidof(ID3D12Device), reinterpret_cast<void**>(&d)))) {
+                InitOnceExecuteOnce(&g_capsOnce, LogCapabilities, d, nullptr);
+                d->Release();
+            }
+        });
 
     if (SUCCEEDED(hr) && device && *device && gw::DeviceRulesActive())
         gw::HookD3D12Device(static_cast<IUnknown*>(*device));

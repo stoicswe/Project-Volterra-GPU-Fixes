@@ -84,7 +84,7 @@ public static class Diagnoser
                     var l = line.Trim();
                     if (ev.Count >= 40) break;
                     if (l.Contains("FATAL:") || l.Contains("CAUGHT") || l.Contains("DEVICE REMOVED") || l.Contains("DRED:")
-                        || l.Contains("Crash!!!") || l.Contains("PIPELINE REJECTED")
+                        || l.Contains("Crash!!!") || l.Contains("PIPELINE REJECTED") || l.Contains("MEMORY HIGH") || l.Contains("MEMORY CRITICAL")
                         || l.Contains("may treat this GPU as unsupported") || (HrInLine.IsMatch(l) && !l.Contains("-> 0x00000000")))
                     {
                         var e = new Evidence(src, l.Length > 400 ? l[..400] + "..." : l);
@@ -152,7 +152,7 @@ public static class Diagnoser
                 "Start the game again. If it keeps happening, Game Fixer will try a stronger fix; also try lower graphics settings.",
                 removed);
 
-        if (Has("Could not allocate memory", out var oom) || Find(l => l.Contains("8007000E", StringComparison.OrdinalIgnoreCase)
+        if ((verdict.Crashed && Find(l => l.Contains("MEMORY CRITICAL"), out var oom)) || Has("Could not allocate memory", out oom) || Find(l => l.Contains("8007000E", StringComparison.OrdinalIgnoreCase)
                                                                      && !l.Contains("-> 0x00000000"), out oom))
             return Make(FailureKind.OutOfMemory, $"{name} ran out of memory",
                 "The game asked for more memory than was available.",

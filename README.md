@@ -109,8 +109,8 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 
 | Level | PEAK |
 |---|---|
-| 1 | `-force-d3d11 -gpuCulling false`, 1 queued frame, Present crash guard, reset guard, pipeline logging |
-| 2 | + 60 FPS cap, D3D12 copy queues made direct, feature masking |
+| 1 | `-force-d3d11 -gpuCulling false`, 60 FPS cap, 1 queued frame, Present crash guard, reset guard, memory watch, pipeline logging |
+| 2 | + D3D12 copy queues made direct, feature masking |
 | 3 | + upload splitting, 70% memory budget |
 | 4 | + D3D11 through D3D11On12 |
 
@@ -129,6 +129,7 @@ Rules are general, chosen by failure class rather than per game. All are off unl
 | `resetGuard` | After N GPU resets within 60 s (also across restarts of the game), refuses new hardware devices until the minute has passed. WARP/software devices and capability probes still work. On at every level with N=2 | Repeated GPU timeouts: Windows blue-screens on the 5th in a minute |
 | `logPipelineErrors` | Logs every rejected pipeline state with a summary, and each feature check (first time, and every failure). Observes only | Shader/pipeline rejections, "GPU not supported" |
 | `maxListsPerSubmit` | D3D12: one `ExecuteCommandLists` call with many lists becomes several calls of at most N, same order, same queue. Each call is a point where Windows can switch GPU work. On at level 3+ with 4 | One huge submission holding the GPU long enough to time out |
+| `memoryWatch` | About once a second (from `Present`), logs `MEMORY HIGH` at 75% and `MEMORY CRITICAL` at 90% of the video memory budget; Game Fixer uses the critical line to explain a crash as running out of memory. On at every level | Freezes and resets from running out of the shared memory |
 | `memoryBudgetPercent` | Games that ask how much video memory they may use (`QueryVideoMemoryInfo`) are told this share of the real budget; logs when a game goes over it. On at level 3+ with 70 | The GPU shares the PC's RAM: engines that fill the whole budget push Windows into paging, then stalls, timeouts and "out of memory" resets |
 | `featureMasking`, `splitUploads`, `d3d11On12` | Not implemented yet; ignored | |
 

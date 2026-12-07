@@ -32,4 +32,24 @@ private:
     int episodes_ = 0;
 };
 
+// The "memoryWatch" rule: while the game runs, video memory use is sampled
+// about once a second and logged when it crosses 75% (high) or 90%
+// (critical) of the budget the game was given. Running out of this shared
+// memory is a common cause of the long stalls that end in GPU resets.
+class MemoryAlarm {
+public:
+    static constexpr int kHighPercent = 75;
+    static constexpr int kCriticalPercent = 90;
+    static constexpr int kClearPercent = 70;  // must drop below this before warning again
+
+    // Returns 1 (high) or 2 (critical) when the level rises to that for the
+    // first time since use was last below kClearPercent; otherwise 0.
+    int OnSample(uint64_t usage, uint64_t budget);
+    int Level() const { return level_; }
+    static int PercentOf(uint64_t usage, uint64_t budget);
+
+private:
+    int level_ = 0;
+};
+
 }  // namespace gw
