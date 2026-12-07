@@ -98,6 +98,7 @@ Every change is written to a journal before Game Fixer moves on, so undo works e
 | Steam launch options | `Steam\userdata\*\config\localconfig.vdf` (Steam closed and reopened around the edit) | Previous value restored, unless the user changed it since |
 | GPU timeout keys | Not changed any more. Raising `TdrDelay` lengthens freezes without preventing them, so the wrapper's frame pacing rules are used instead. Earlier versions set `TdrDelay=8`, `TdrDdiDelay=15`. | Uninstall, "Undo everything" or "Put GPU timeout back to normal" restore the original values |
 | Crash watcher at login | `HKCU\...\Run\GameFixerWatcher` | Removed |
+| Windows on Arm emulation settings (top fix level only) | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`, value = game exe path. The same setting as the exe's Properties > Compatibility > "Change emulation settings". Only our `ARM64*` flags are added; other compatibility settings in the value are kept | Previous value restored; if it changed since, only our flags are removed. Skipped when the player already chose emulation settings |
 
 Journals: `%LOCALAPPDATA%\GameFixer\changes.json` (per user) and `%ProgramData%\GameFixer\system-changes.json` (registry).
 
@@ -113,6 +114,8 @@ Each profile in `profiles/` lists levels. After a crash the watcher moves the ga
 | 2 | + D3D12 copy queues made direct, feature masking |
 | 3 | + upload splitting, 70% memory budget |
 | 4 | + D3D11 through D3D11On12 |
+
+Engine defaults (`default-unity.json`, `default-unreal.json`, `default-generic.json`) follow the same idea: start with crash protection, then move the game off Qualcomm's D3D12 driver (`-force-d3d11` for Unity, `-dx11` for Unreal from level 2), then split work and limit memory. Their last level adds Windows on Arm's strict x64 emulation (`"emulation": "strict"`: Strict execution + Strict multi-core operation), which also helps 32-bit games that can't use the wrapper. It is slower, so it is only used when everything else failed. Presets and flag names are in `EmulationSettings.cs`.
 
 Level 1 installs the wrapper even though the design doc's ladder starts with launch options only: its log from the first crash is what tells us which rule to write.
 

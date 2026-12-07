@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "name": "Unreal game (default)",
+  "steamAppIds": [],
+  "engine": "unreal",
+  "notes": "Used for Unreal Engine games without their own profile. Unreal accepts -dx11, which moves the game off Qualcomm's D3D12 driver (the source of most confirmed driver crashes) onto its D3D11 driver. Level 1 keeps the game's own choice because some Unreal 5 games ship without DirectX 11.",
+  "levels": [
+    {
+      "label": "Crash protection and a 60 FPS cap",
+      "launchOptions": "",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "maxFrameLatency": 1,
+          "presentFixes": true,
+          "logPipelineErrors": true,
+          "resetGuard": 2,
+          "memoryWatch": true,
+          "frameCap": 60
+        }
+      }
+    },
+    {
+      "label": "Use DirectX 11 and add safe driver workarounds",
+      "launchOptions": "-dx11",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true,
+          "resetGuard": 2,
+          "memoryWatch": true
+        }
+      }
+    },
+    {
+      "label": "Also split large uploads and limit video memory",
+      "launchOptions": "-dx11",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true,
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4,
+          "memoryWatch": true
+        }
+      }
+    },
+    {
+      "label": "Also use Windows' strictest x64 emulation (slower)",
+      "launchOptions": "-dx11",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true,
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4,
+          "memoryWatch": true
+        }
+      },
+      "emulation": "strict"
+    }
+  ]
+}

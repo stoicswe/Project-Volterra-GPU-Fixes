@@ -285,6 +285,15 @@ public class FailureLogTests
     }
 
     [Fact]
+    public void IllegalInstructionPointsToWindowsUpdate()
+    {
+        using var c = new Ctx();
+        var d = c.Check(c.Run(Code(0xC000001D)))!;
+        Assert.Equal(FailureKind.CpuInstruction, d.Kind);
+        Assert.Contains("Windows Update", d.WhatToTry);
+    }
+
+    [Fact]
     public void RejectedShaderBeforeACrashIsExplained()
     {
         using var c = new Ctx();

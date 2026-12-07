@@ -3,7 +3,7 @@
   "name": "Unity game (default)",
   "steamAppIds": [],
   "engine": "unity",
-  "notes": "Used for Unity games without their own profile. Unity accepts -force-d3d11 on Windows.",
+  "notes": "Used for Unity games without their own profile. Unity accepts -force-d3d11 on Windows. Levels 4-5 also turn on Windows on Arm's strict emulation settings.",
   "levels": [
     {
       "label": "Use DirectX 11",
@@ -70,6 +70,31 @@
       }
     },
     {
+      "label": "Also use Windows' strictest x64 emulation (slower)",
+      "launchOptions": "-force-d3d11",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true,
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4,
+          "memoryWatch": true
+        }
+      },
+      "emulation": "strict"
+    },
+    {
       "label": "Run DirectX 11 through Microsoft's D3D11On12 layer",
       "launchOptions": "-force-d3d11",
       "installWrapper": true,
@@ -92,7 +117,8 @@
           "maxListsPerSubmit": 4,
           "memoryWatch": true
         }
-      }
+      },
+      "emulation": "strict"
     }
   ]
 }

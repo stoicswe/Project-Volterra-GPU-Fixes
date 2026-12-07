@@ -17,6 +17,10 @@ public static class GameInspector
     {
         "EasyAntiCheat", "BattlEye", "EasyAntiCheat_EOS_Setup.exe", "start_protected_game.exe",
         "BEService_x64.exe", "mhypbase.dll", "xigncode", "nProtect",
+        // EA Javelin, PunkBuster, nProtect GameGuard, Tencent ACE (Dec 2026 research:
+        // kernel anti-cheat without an Arm64 driver blocks the game on Windows on Arm).
+        "EAAntiCheat.GameServiceLauncher.exe", "EAAntiCheat.Installer.exe", "PnkBstrA.exe",
+        "GameGuard", "AntiCheatExpert",
     };
 
     private static readonly string[] NotTheGame =
@@ -44,6 +48,7 @@ public static class GameInspector
         {
             g.ExePath = FindExe(g.InstallDir, out bool unity);
             g.IsUnity = unity;
+            g.IsUnreal = !unity && g.ExePath != null && IsUnrealExe(g.ExePath);
             g.ExeMachine = g.ExePath != null ? PeMachine(g.ExePath) : (ushort)0;
             g.IsX64 = g.ExeMachine == MachineX64;
             g.AntiCheat = AntiCheatMarkers.FirstOrDefault(m =>
@@ -90,6 +95,16 @@ public static class GameInspector
         var unreal = UnrealExe(dir);
         if (unreal != null) return unreal;
         return exes.OrderByDescending(e => new FileInfo(e).Length).FirstOrDefault();
+    }
+
+    /// <summary>The exe sits in &lt;Project&gt;\Binaries\Win64\, the layout every packaged Unreal game uses.</summary>
+    internal static bool IsUnrealExe(string exe)
+    {
+        var win64 = Path.GetDirectoryName(exe);
+        var binaries = win64 == null ? null : Path.GetDirectoryName(win64);
+        if (win64 == null || binaries == null) return false;
+        return Path.GetFileName(win64).Equals("Win64", StringComparison.OrdinalIgnoreCase)
+            && Path.GetFileName(binaries).Equals("Binaries", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? UnrealExe(string dir)

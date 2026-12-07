@@ -22,6 +22,7 @@ public enum FailureKind
     GameCrash,             // crashed, cause not identified
     ShaderRejected,        // the driver rejected a pipeline (shader set) and the game then crashed
     ResetGuardStopped,     // repeated GPU resets; the wrapper refused new devices to protect Windows
+    CpuInstruction,        // illegal instruction: the x64 emulator couldn't run a CPU instruction (AVX before 24H2)
 }
 
 /// <summary>One fact found in a log, with where it came from.</summary>
@@ -194,6 +195,17 @@ public static class Diagnoser
                 "The Qualcomm driver refused to build some of the game's shaders, and the game crashed soon after. The logs list what the game asked for.",
                 "Game Fixer will try a stronger fix next time, which usually means switching the game to DirectX 11. Save the logs and send them so this can be fixed for everyone.",
                 rejected);
+
+        // STATUS_ILLEGAL_INSTRUCTION. Before the Windows 11 24H2 Prism update (KB5066835,
+        // Oct 2025) x64 emulation had no AVX/AVX2, and games built for them stopped here.
+        if (code == 0xC000001D || Find(l => Regex.IsMatch(l, @"\b(0x)?c000001d\b|illegal instruction", RegexOptions.IgnoreCase), out var illegal))
+        {
+            Find(l => Regex.IsMatch(l, @"\b(0x)?c000001d\b|illegal instruction", RegexOptions.IgnoreCase), out illegal);
+            return Make(FailureKind.CpuInstruction, $"{name} used a processor feature this PC couldn't run",
+                "The game ran a processor instruction that Windows' x64 emulation couldn't handle, so it stopped. Newer Windows versions handle many more of these (AVX and AVX2).",
+                "Run Windows Update and install everything it offers, then start the game again. Game Fixer's strongest fix also switches the game to Windows' strictest emulation mode.",
+                illegal);
+        }
 
         if (verdict.Reason.StartsWith("closed with an error"))
             return Make(FailureKind.FailedToStart, $"{name} closed right after starting",

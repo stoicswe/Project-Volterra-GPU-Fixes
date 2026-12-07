@@ -27,6 +27,7 @@ public enum Problem
     NotAdmin,
     RegistryError,
     ReportFailed,
+    EmulationNotChanged,
 }
 
 public enum Severity { Note, Failure }
@@ -90,6 +91,7 @@ public static class UserText
         Problem.UndoIncomplete => "Most changes were undone, but a few could not be. Close all games and press \"Undo everything\" again.",
         Problem.NotAdmin => "Windows needs permission for this step. Say Yes when Windows asks.",
         Problem.RegistryError => "Windows didn't accept the GPU timeout setting. Restart the PC and try again.",
+        Problem.EmulationNotChanged => $"Windows didn't let Game Fixer change the emulation settings for {game}. The rest of the fix is on. Restart the PC and try again.",
         Problem.ReportFailed => "The report couldn't be saved. Check that the Desktop isn't full, then try again.",
         _ => $"Something went wrong with {game}.",
     };

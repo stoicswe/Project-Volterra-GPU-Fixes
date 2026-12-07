@@ -36,6 +36,17 @@ public sealed class FakeSystem : ISystem
 
     public string? GetAutostart(string name) => Autostart.GetValueOrDefault(name);
 
+    public Dictionary<string, string> CompatLayers = new(StringComparer.OrdinalIgnoreCase);
+    public bool CompatLayersThrows;
+    public string? GetCompatLayers(string exePath) => CompatLayers.GetValueOrDefault(exePath);
+
+    public void SetCompatLayers(string exePath, string? value)
+    {
+        if (CompatLayersThrows) throw new UnauthorizedAccessException("registry locked (test)");
+        if (value == null) CompatLayers.Remove(exePath);
+        else CompatLayers[exePath] = value;
+    }
+
     public void SetAutostart(string name, string? command)
     {
         if (AutostartThrows) throw new UnauthorizedAccessException("registry locked (test)");

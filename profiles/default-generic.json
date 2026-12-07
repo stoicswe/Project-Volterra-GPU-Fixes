@@ -3,7 +3,7 @@
   "name": "Other game (default)",
   "steamAppIds": [],
   "engine": "other",
-  "notes": "Used for non-Unity games. There is no universal launch option, so every level relies on the wrapper.",
+  "notes": "Used for non-Unity games. There is no universal launch option, so every level relies on the wrapper. The last level also turns on Windows on Arm's strict emulation settings (the same as the exe's Compatibility > Change emulation settings page), which also works for 32-bit games.",
   "levels": [
     {
       "label": "Crash protection and a 60 FPS cap",
@@ -68,6 +68,31 @@
           "memoryWatch": true
         }
       }
+    },
+    {
+      "label": "Also use Windows' strictest x64 emulation (slower)",
+      "launchOptions": "",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "featureMasking": true,
+          "presentFixes": true,
+          "frameCap": 60,
+          "splitUploads": true,
+          "memoryBudgetPercent": 70,
+          "maxFrameLatency": 1,
+          "logPipelineErrors": true,
+          "copyQueueToDirect": true,
+          "resetGuard": 2,
+          "maxListsPerSubmit": 4,
+          "memoryWatch": true
+        }
+      },
+      "emulation": "strict"
     }
   ]
 }

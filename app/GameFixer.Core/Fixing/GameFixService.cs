@@ -167,7 +167,7 @@ public sealed class GameFixService
         if (byUser) st.UserChoseSetting = true;
         SaveState();
         AppLog.Info("fix", $"{g.Name}: off ({(byUser ? "player" : "automatic")})");
-        return RemoveFiles(g);
+        return RemoveFiles(g).Merge(SyncEmulation(g));
     }
 
     /// <summary>One step up the ladder. At the top, marks the game unsupported instead.</summary>
@@ -251,6 +251,10 @@ public sealed class GameFixService
     {
         var outcome = new Outcome();
         if (g.ExePath == null) return outcome.Add(Problem.ExeNotFound, g.Name, $"no exe in {g.InstallDir}");
+
+        // Emulation settings don't depend on the wrapper: 32-bit games, anti-cheat
+        // games and games with another mod get them too.
+        outcome.Merge(SyncEmulation(g));
 
         var st = State.For(g.AppId);
         var level = ProfileFor(g).Level(st.Level);
@@ -366,6 +370,71 @@ public sealed class GameFixService
         {
             AppLog.Warn("files", $"could not delete temporary {path}", ex);
         }
+    }
+
+    // --------------------------------------------------- emulation settings --
+
+    /// <summary>The Windows on Arm emulation flags the game's current level wants.
+    /// None for native Arm64 games (Windows ignores them there) and for games that are off.</summary>
+    internal string[] DesiredEmulation(GameInfo g)
+    {
+        var st = State.For(g.AppId);
+        if (!st.Enabled || g.ExePath == null || g.ExeMachine == GameInspector.MachineArm64) return Array.Empty<string>();
+        return EmulationSettings.FlagsFor(ProfileFor(g).Level(st.Level).Emulation);
+    }
+
+    private Change? EmulationChange(GameInfo g) =>
+        Journal.Changes.LastOrDefault(c => c.Kind == "Emulation" && c.AppId == g.AppId &&
+                                           string.Equals(c.Path, g.ExePath, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Brings the exe's emulation settings in line with the current level.
+    /// Our flags are added to whatever else the value holds and are journaled with
+    /// the value as it was, so undo puts back exactly what the player had. If the
+    /// player chose emulation settings themselves, they win and nothing is changed.</summary>
+    internal Outcome SyncEmulation(GameInfo g)
+    {
+        var outcome = new Outcome();
+        if (g.ExePath == null) return outcome;
+        var desired = DesiredEmulation(g);
+        var ours = EmulationChange(g);
+        try
+        {
+            if (desired.Length == 0)
+            {
+                if (ours != null)
+                    foreach (var (change, error) in Journal.Undo(c => c == ours))
+                        outcome.Add(Problem.EmulationNotChanged, g.Name, $"could not reverse {change}", error);
+                return outcome;
+            }
+
+            var current = _system.GetCompatLayers(g.ExePath);
+            var ourFlags = ours == null ? Array.Empty<string>()
+                : EmulationSettings.Tokens(ours.NewValue, out _)
+                    .Where(t => EmulationSettings.AllArm64Flags.Contains(t))
+                    .Except(EmulationSettings.Tokens(ours.OldValue, out _), StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            if (EmulationSettings.HasForeignArm64Flags(current, ourFlags))
+            {
+                AppLog.Info("emulation", $"{g.Name}: the player chose emulation settings ('{current}'); leaving them");
+                return outcome;
+            }
+            var next = EmulationSettings.Merge(current, ourFlags, desired);
+            if (next == current) return outcome;
+            _system.SetCompatLayers(g.ExePath, next);
+            AppLog.Info("emulation", $"{g.Name}: emulation settings '{current}' -> '{next}' for {g.ExePath}");
+            if (ours == null)
+                Journal.Add(new Change { Kind = "Emulation", AppId = g.AppId, Path = g.ExePath, OldValue = current, NewValue = next });
+            else
+            {
+                ours.NewValue = next;  // OldValue stays what the player had before our first change
+                Journal.Save();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
+        {
+            outcome.Add(Problem.EmulationNotChanged, g.Name, $"emulation settings not changed for {g.ExePath}", ex);
+        }
+        return outcome;
     }
 
     // ------------------------------------------------------ launch options --

@@ -25,6 +25,9 @@ public sealed class ProfileLevel
     public string Label { get; set; } = "";
     public string LaunchOptions { get; set; } = "";
     public bool InstallWrapper { get; set; } = true;
+    /// <summary>Windows on Arm emulation preset for the game exe ("", "safe", "strict";
+    /// see <see cref="EmulationSettings"/>). Works for 32-bit games too.</summary>
+    public string Emulation { get; set; } = "";
     /// <summary>Written as gpuwrap.json next to the game exe (plus profile/level keys).</summary>
     public JsonObject? Wrapper { get; set; }
 }
@@ -37,6 +40,8 @@ public sealed class GameInfo
     public required string InstallDir { get; init; }
     public string? ExePath { get; set; }
     public bool IsUnity { get; set; }
+    /// <summary>The exe is an Unreal Engine game (Binaries\Win64 layout).</summary>
+    public bool IsUnreal { get; set; }
     public bool IsX64 { get; set; }
     public ushort ExeMachine { get; set; }
     public string? AntiCheat { get; set; }

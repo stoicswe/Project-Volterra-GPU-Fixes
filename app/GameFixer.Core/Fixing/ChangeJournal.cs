@@ -7,14 +7,14 @@ namespace GameFixer.Fixing;
 /// <summary>One change Game Fixer made, with what is needed to reverse it.</summary>
 public sealed class Change
 {
-    public string Kind { get; set; } = "";          // FileAdded | LaunchOptions | RegistryValue | RunKey
+    public string Kind { get; set; } = "";          // FileAdded | LaunchOptions | RegistryValue | RunKey | Emulation
     public int AppId { get; set; }                  // 0 for changes not tied to a game
     public DateTime TimeUtc { get; set; } = DateTime.UtcNow;
 
     // FileAdded
     public string? Path { get; set; }
 
-    // LaunchOptions
+    // LaunchOptions (ConfigFile) and Emulation (Path = game exe): values before/after
     public string? ConfigFile { get; set; }
     public string? OldValue { get; set; }           // null = there was no value
     public string? NewValue { get; set; }
@@ -30,6 +30,7 @@ public sealed class Change
         "LaunchOptions" => $"launch options for app {AppId} in {ConfigFile}",
         "RegistryValue" => $"HKLM\\{RegistryKey}\\{ValueName}",
         "RunKey" => $"autostart {ValueName}",
+        "Emulation" => $"emulation settings for {Path}",
         _ => Kind,
     };
 }
@@ -131,6 +132,25 @@ public sealed class ChangeJournal
             case "RunKey":
                 _system.SetAutostart(c.ValueName!, null);
                 break;
+            case "Emulation":
+            {
+                if (c.Path == null) break;
+                var now = _system.GetCompatLayers(c.Path);
+                if (now == c.NewValue)
+                {
+                    _system.SetCompatLayers(c.Path, c.OldValue);
+                    break;
+                }
+                // Changed since (by the player or Windows): take out only the flags we added.
+                var added = EmulationSettings.Tokens(c.NewValue, out _)
+                    .Where(t => EmulationSettings.AllArm64Flags.Contains(t))
+                    .Except(EmulationSettings.Tokens(c.OldValue, out _), StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var next = EmulationSettings.Merge(now, added, Array.Empty<string>());
+                if (next != now) _system.SetCompatLayers(c.Path, next);
+                AppLog.Info("undo", $"emulation settings for {c.Path} changed since we set them; removed only ours ('{now}' -> '{next}')");
+                break;
+            }
             default:
                 throw new InvalidOperationException($"unknown change kind '{c.Kind}'");
         }

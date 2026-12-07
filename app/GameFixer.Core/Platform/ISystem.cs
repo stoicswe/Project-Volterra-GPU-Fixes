@@ -21,6 +21,12 @@ public interface ISystem
     string? GetAutostart(string name);
     void SetAutostart(string name, string? command);
 
+    /// <summary>Per-user compatibility layers for one exe (HKCU ...\AppCompatFlags\Layers,
+    /// value name = exe path), which hold the Windows on Arm emulation settings.
+    /// Null when there is no value. Setting null deletes the value.</summary>
+    string? GetCompatLayers(string exePath);
+    void SetCompatLayers(string exePath, string? value);
+
     /// <summary>True when the file's version resource says it is one of our proxy DLLs.</summary>
     bool IsWrapperBinary(string path);
 

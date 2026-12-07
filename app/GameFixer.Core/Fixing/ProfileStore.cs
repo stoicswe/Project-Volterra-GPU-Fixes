@@ -18,6 +18,7 @@ public sealed class ProfileStore
     private readonly Dictionary<int, Profile> _byAppId = new();
     private Profile _unityDefault = Fallback("Unity game (default)", "-force-d3d11");
     private Profile _genericDefault = Fallback("Other game (default)", "");
+    private Profile? _unrealDefault;
 
     public IReadOnlyCollection<Profile> Loaded => _byAppId.Values.Distinct().ToList();
 
@@ -42,6 +43,7 @@ public sealed class ProfileStore
                 p!.FileName = Path.GetFileName(file);
                 if (p.FileName.Equals("default-unity.json", StringComparison.OrdinalIgnoreCase)) _unityDefault = p;
                 else if (p.FileName.Equals("default-generic.json", StringComparison.OrdinalIgnoreCase)) _genericDefault = p;
+                else if (p.FileName.Equals("default-unreal.json", StringComparison.OrdinalIgnoreCase)) _unrealDefault = p;
                 foreach (var id in p.SteamAppIds)
                 {
                     if (_byAppId.TryGetValue(id, out var other))
@@ -68,6 +70,9 @@ public sealed class ProfileStore
             l.LaunchOptions ??= "";
             l.Label ??= $"Level {i + 1}";
             if (l.LaunchOptions.Contains('"')) return $"level {i + 1}: quotes are not allowed in launch options";
+            l.Emulation ??= "";
+            try { EmulationSettings.FlagsFor(l.Emulation); }
+            catch (ArgumentException ex) { return $"level {i + 1}: {ex.Message}"; }
         }
         return null;
     }
@@ -75,7 +80,10 @@ public sealed class ProfileStore
     public bool HasOwnProfile(int appId) => _byAppId.ContainsKey(appId);
 
     public Profile For(GameInfo g) =>
-        _byAppId.TryGetValue(g.AppId, out var p) ? p : g.IsUnity ? _unityDefault : _genericDefault;
+        _byAppId.TryGetValue(g.AppId, out var p) ? p
+        : g.IsUnity ? _unityDefault
+        : g.IsUnreal && _unrealDefault != null ? _unrealDefault
+        : _genericDefault;
 
     private static Profile Fallback(string name, string launch) => new()
     {

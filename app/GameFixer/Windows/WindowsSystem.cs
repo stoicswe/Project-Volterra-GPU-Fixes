@@ -62,6 +62,19 @@ public sealed class WindowsSystem : ISystem
         else run.SetValue(name, command);
     }
 
+    public string? GetCompatLayers(string exePath)
+    {
+        using var layers = Registry.CurrentUser.OpenSubKey(EmulationSettings.LayersKey);
+        return layers?.GetValue(exePath) as string;
+    }
+
+    public void SetCompatLayers(string exePath, string? value)
+    {
+        using var layers = Registry.CurrentUser.CreateSubKey(EmulationSettings.LayersKey);
+        if (value == null) layers.DeleteValue(exePath, throwOnMissingValue: false);
+        else layers.SetValue(exePath, value, RegistryValueKind.String);
+    }
+
     public bool IsWrapperBinary(string path)
     {
         try { return FileVersionInfo.GetVersionInfo(path).ProductName == WrapperProductName; }
