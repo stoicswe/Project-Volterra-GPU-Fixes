@@ -1,5 +1,6 @@
 #include "present_hooks.h"
 
+#include <d3d12.h>
 #include <dxgi1_6.h>
 
 #include <atomic>
@@ -133,6 +134,21 @@ IDXGIAdapter3* AdapterOf(void* sc) {
                 a->Release();
             }
             dev->Release();
+        }
+    }
+    if (!a3) {  // D3D12 swap chains: queue -> device LUID -> the swap chain's factory
+        ID3D12CommandQueue* q = nullptr;
+        if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) && q) {
+            ID3D12Device* dev = nullptr;
+            if (SUCCEEDED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&dev))) && dev) {
+                IDXGIFactory4* f = nullptr;
+                if (SUCCEEDED(chain->GetParent(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&f))) && f) {
+                    f->EnumAdapterByLuid(dev->GetAdapterLuid(), __uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3));
+                    f->Release();
+                }
+                dev->Release();
+            }
+            q->Release();
         }
     }
     return a3;
