@@ -78,6 +78,13 @@ public sealed class FakeRegistry : IMachineRegistry
     }
 
     public void DeleteValue(string key, string name) => Values.Remove((key, name));
+    public HashSet<string> Keys = new(StringComparer.OrdinalIgnoreCase);
+    public bool KeyExists(string key) => Keys.Contains(key) || Values.Keys.Any(k => string.Equals(k.Item1, key, StringComparison.OrdinalIgnoreCase));
+    public void DeleteKey(string key)
+    {
+        Keys.Remove(key);
+        foreach (var k in Values.Keys.Where(k => string.Equals(k.Item1, key, StringComparison.OrdinalIgnoreCase)).ToList()) Values.Remove(k);
+    }
 }
 
 /// <summary>Collects AppLog lines for one test.</summary>

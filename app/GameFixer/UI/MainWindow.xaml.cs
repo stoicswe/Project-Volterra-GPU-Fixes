@@ -21,6 +21,7 @@ public partial class MainWindow : FluentWindow
     private readonly AppLayout _layout;
     private readonly ISystem _system;
     private readonly SystemTweaks _tweaks;
+    private readonly CrashDumps _dumps;
     private readonly CrashDetector _detector;
     private bool _busy;
 
@@ -30,6 +31,7 @@ public partial class MainWindow : FluentWindow
         _system = system;
         _service = new GameFixService(layout, system);
         _tweaks = new SystemTweaks(layout, system, new WindowsMachineRegistry());
+        _dumps = new CrashDumps(layout, system, new WindowsMachineRegistry());
         _detector = new CrashDetector(layout, system, Path.GetTempPath(),
                                       Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         ApplyWindowsTheme();
@@ -99,6 +101,26 @@ public partial class MainWindow : FluentWindow
             if (_service.LaunchOptionsOutOfDate(g)) o.Merge(ApplyLaunchOptions(new() { g }));
             return o;
         });
+        if (on && _service.State.For(g.AppId).Enabled) await OfferCrashDumps(g);
+    }
+
+    /// <summary>Asks once per game (when the player turns its fix on) whether Windows
+    /// may keep crash dumps for it, which "Save the logs" then includes.</summary>
+    private async Task OfferCrashDumps(GameInfo g)
+    {
+        if (g.ExePath is not { } exe || _dumps.IsOn(exe)) return;
+        if (!await Dialogs.AskAsync(this,
+                $"Should Windows keep crash details for {g.Name}?\n\n" +
+                "If the game crashes, Windows saves a small file that \"Save the logs\" adds to the zip. " +
+                "That helps find a fix. Windows will ask for permission once. \"Undo everything\" turns it off again.",
+                "Keep crash details", "Not now"))
+        {
+            AppLog.Info("ui", $"player declined crash dumps for {g.Name}");
+            return;
+        }
+        var code = WindowsSystem.RunElevated($"--enable-dumps \"{Path.GetFileName(exe)}\"");
+        AppLog.Info("ui", $"crash dumps for {g.Name}: {(code == null ? "permission not given" : $"exit code {code}")}");
+        if (code is int c && c != 0) ShowProblem("Couldn't turn on crash details", UserText.For(Problem.RegistryError, g.Name), InfoBarSeverity.Warning);
     }
 
     private async void OnStrongerClick(object sender, RoutedEventArgs e)
@@ -151,7 +173,7 @@ public partial class MainWindow : FluentWindow
             return;
         Outcome result = new();
         await RunBusy("Undoing everything...", () => result = _service.UndoEverything(restartSteam: true), showProblems: false);
-        bool systemUndone = !_tweaks.IsApplied() || WindowsSystem.RunElevated("--undo-system") == 0;
+        bool systemUndone = (!_tweaks.IsApplied() && !_dumps.AnyOurs) || WindowsSystem.RunElevated("--undo-system") == 0;
         if (!systemUndone) result.Add(Problem.UndoIncomplete, "", "GPU timeout values not restored (elevation refused or failed)");
         await Dialogs.TellAsync(this, result.Ok ? "Everything is back the way it was. Restart the PC to finish." : result.UserSummary);
     }

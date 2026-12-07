@@ -46,4 +46,7 @@ public interface IMachineRegistry
     int? GetDword(string key, string name);
     void SetDword(string key, string name, int value);
     void DeleteValue(string key, string name);
+    bool KeyExists(string key);
+    /// <summary>Deletes the key and everything under it; nothing if it is missing.</summary>
+    void DeleteKey(string key);
 }

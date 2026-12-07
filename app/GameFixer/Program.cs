@@ -13,7 +13,8 @@ namespace GameFixer;
 ///   --watch          tray helper that watches games for crashes (started at login)
 ///   -ToastActivated  Windows started us from a notification: run the watcher, which handles it
 ///   --apply-system   [admin] restore point + GPU timeout registry keys (run by the installer)
-///   --undo-system    [admin] put the GPU timeout keys back
+///   --undo-system    [admin] put the GPU timeout keys back and remove our crash dump settings
+///   --enable-dumps X [admin] Windows keeps crash dumps for game exe X (and more names after it)
 ///   --undo-all       remove every per-user change (run by the uninstaller)
 /// Exit codes: 0 ok, 1 failed (details in gamefixer.log), 2 needs admin.
 /// </summary>
@@ -41,7 +42,13 @@ internal static class Program
                 case "--apply-system":
                     return ExitCode(new SystemTweaks(layout, system, new WindowsMachineRegistry()).Apply());
                 case "--undo-system":
-                    return ExitCode(new SystemTweaks(layout, system, new WindowsMachineRegistry()).Undo());
+                {
+                    var o = new SystemTweaks(layout, system, new WindowsMachineRegistry()).Undo();
+                    o.Merge(new CrashDumps(layout, system, new WindowsMachineRegistry()).Undo());
+                    return ExitCode(o);
+                }
+                case "--enable-dumps":
+                    return ExitCode(new CrashDumps(layout, system, new WindowsMachineRegistry()).Enable(args.Skip(1)));
                 case "--undo-all":
                     try { ToastNotificationManagerCompat.Uninstall(); }  // removes our notification registration
                     catch (Exception ex) { AppLog.Warn("app", "could not remove the notification registration", ex); }

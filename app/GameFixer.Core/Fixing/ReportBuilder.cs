@@ -9,6 +9,9 @@ namespace GameFixer.Fixing;
 /// are skipped and listed in summary.txt; they never stop the report.</summary>
 public static class ReportBuilder
 {
+    /// <summary>Limit for crash dumps and reports, which can be large.</summary>
+    public const long MaxExtraBytes = 100L << 20;
+
     public static string Build(GameFixService service, AppLayout layout, SystemTweaks tweaks, CrashDetector detector,
                                ISystem system, string outputDir, DateTime? now = null)
     {
@@ -16,6 +19,7 @@ public static class ReportBuilder
         Directory.CreateDirectory(outputDir);
         var zipPath = Path.Combine(outputDir, $"GameFixer-report-{stamp:yyyy-MM-dd-HHmmss}.zip");
         var skipped = new List<string>();
+        long extraBytes = 0;
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
             AddFile(zip, layout.StateFile, "state.json", skipped);
@@ -49,6 +53,21 @@ public static class ReportBuilder
                     var dir = detector.UnityLogDir(g.UnityCompany, g.UnityProduct);
                     AddFile(zip, Path.Combine(dir, "Player.log"), $"games/{g.AppId}/Player.log", skipped);
                     AddFile(zip, Path.Combine(dir, "Player-prev.log"), $"games/{g.AppId}/Player-prev.log", skipped);
+                }
+                // Crash folders, Windows crash dumps and error reports from the last two days.
+                var recent = new GameRun(g, stamp.ToUniversalTime().AddDays(-2), stamp.ToUniversalTime(), null);
+                foreach (var (src, path) in EvidenceFiles.For(layout, detector, Path.GetTempPath(), recent))
+                {
+                    if (src.StartsWith("unity/", StringComparison.Ordinal) || src.StartsWith("wrapper/", StringComparison.Ordinal)) continue;
+                    long len = 0;
+                    try { len = new FileInfo(path).Length; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    if (extraBytes + len > MaxExtraBytes)
+                    {
+                        skipped.Add($"{path}: over the {MaxExtraBytes >> 20} MB limit");
+                        continue;
+                    }
+                    extraBytes += len;
+                    AddFile(zip, path, $"games/{g.AppId}/{src}", skipped);
                 }
             }
             if (skipped.Count > 0)

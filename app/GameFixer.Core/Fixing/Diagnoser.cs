@@ -218,6 +218,7 @@ public static class EvidenceFiles
     {
         var files = new List<(string, string)>();
         var g = run.Game;
+        var since = run.StartUtc.AddMinutes(-1);
         if (g.ExePath != null)
         {
             var dir = layout.WrapperLogDirFor(g.ExePath);
@@ -233,11 +234,50 @@ public static class EvidenceFiles
                 var f = Path.Combine(udir, n);
                 if (File.Exists(f)) files.Add(("unity/" + n, f));
             }
-            var crashes = Path.Combine(tempDir, company, product, "Crashes");
-            if (Directory.Exists(crashes))
-                foreach (var d in Directory.EnumerateDirectories(crashes).Where(d => Directory.GetLastWriteTimeUtc(d) >= run.StartUtc.AddMinutes(-1)))
-                    foreach (var f in Directory.EnumerateFiles(d))
-                        files.Add(($"unity-crash/{Path.GetFileName(d)}/{Path.GetFileName(f)}", f));
+            // Unity writes crash folders (crash.dmp, error.log, Player.log copy) under
+            // %TEMP%; some versions use the LocalLow log folder instead.
+            foreach (var crashes in new[] { Path.Combine(tempDir, company, product, "Crashes"), Path.Combine(udir, "Crashes") })
+                if (Directory.Exists(crashes))
+                    foreach (var d in Directory.EnumerateDirectories(crashes).Where(d => Directory.GetLastWriteTimeUtc(d) >= since))
+                        foreach (var f in Directory.EnumerateFiles(d))
+                            files.Add(($"unity-crash/{Path.GetFileName(d)}/{Path.GetFileName(f)}", f));
+        }
+        if (g.ExePath != null)
+        {
+            var exe = Path.GetFileName(g.ExePath);
+            var localAppData = Path.GetDirectoryName(layout.DataDir);
+            var programData = Path.GetDirectoryName(layout.SystemDataDir);
+            // Windows crash dumps (LocalDumps, see CrashDumps): <exe>.<pid>.dmp.
+            if (localAppData != null)
+            {
+                var dumps = Path.Combine(localAppData, "CrashDumps");
+                if (Directory.Exists(dumps))
+                    foreach (var f in Directory.EnumerateFiles(dumps, exe + ".*.dmp").Where(f => File.GetLastWriteTimeUtc(f) >= since))
+                        files.Add(("windows-dumps/" + Path.GetFileName(f), f));
+            }
+            // Windows Error Reporting: AppCrash_<exe>_... and AppHang_<exe>_... folders
+            // (Report.wer is text: faulting module, exception code; hangs too).
+            // WER shortens long exe names, so match on the start only.
+            var stem = exe.Length > 20 ? exe[..20] : exe;
+            foreach (var root in new[] { localAppData, programData }.Where(r => r != null))
+                foreach (var sub in new[] { "ReportArchive", "ReportQueue" })
+                {
+                    var dir = Path.Combine(root!, "Microsoft", "Windows", "WER", sub);
+                    if (!Directory.Exists(dir)) continue;
+                    try
+                    {
+                        foreach (var d in Directory.EnumerateDirectories(dir)
+                                     .Where(d => Path.GetFileName(d).StartsWith("AppCrash_" + stem, StringComparison.OrdinalIgnoreCase)
+                                              || Path.GetFileName(d).StartsWith("AppHang_" + stem, StringComparison.OrdinalIgnoreCase))
+                                     .Where(d => Directory.GetLastWriteTimeUtc(d) >= since))
+                            foreach (var f in Directory.EnumerateFiles(d))
+                                files.Add(($"windows-reports/{Path.GetFileName(d)}/{Path.GetFileName(f)}", f));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        AppLog.Warn("diagnose", $"could not read {dir}", ex);
+                    }
+                }
         }
         return files;
     }
@@ -249,7 +289,7 @@ public static class EvidenceFiles
         foreach (var (src, path) in files)
         {
             var ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is not (".log" or ".txt" or ".marker" or ".json" or ".xml" or "")) continue;
+            if (ext is not (".log" or ".txt" or ".marker" or ".json" or ".xml" or ".wer" or "")) continue;
             try
             {
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

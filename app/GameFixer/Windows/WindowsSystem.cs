@@ -145,4 +145,12 @@ public sealed class WindowsMachineRegistry : IMachineRegistry
         using var k = Hklm.OpenSubKey(key, writable: true);
         k?.DeleteValue(name, throwOnMissingValue: false);
     }
+
+    public bool KeyExists(string key)
+    {
+        using var k = Hklm.OpenSubKey(key);
+        return k != null;
+    }
+
+    public void DeleteKey(string key) => Hklm.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
 }
