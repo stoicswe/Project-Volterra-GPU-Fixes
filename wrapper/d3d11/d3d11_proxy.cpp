@@ -7,6 +7,7 @@
 
 #include "../common/gw.h"
 #include "../common/reset_guard_win.h"
+#include "../common/memory_budget_win.h"
 #include "../common/present_hooks.h"
 #include "exports.h"
 
@@ -78,6 +79,24 @@ void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, I
             gw::HrName(static_cast<uint32_t>(hr)), fl);
     gw::Breadcrumb(gw::Crumb::DeviceCreated, (uint32_t)hr, fl, fn);
     if (SUCCEEDED(hr) && device && *device) gw::ApplyToD3D11Device(*device);  // phase-2 present rules (if on)
+    if (SUCCEEDED(hr) && device && *device && gw::GetConfig().memoryBudgetPercent > 0) {
+        // D3D11CreateDevice(nullptr adapter) makes its own factory, not through our dxgi proxy.
+        ID3D11Device* dev = *device;
+        gw::Guard("memory budget (d3d11)", [&] {
+            IDXGIDevice* dxgi = nullptr;
+            if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi)))) return;
+            IDXGIAdapter* adapter = nullptr;
+            if (SUCCEEDED(dxgi->GetAdapter(&adapter))) {
+                IDXGIFactory* factory = nullptr;
+                if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory)))) {
+                    gw::HookMemoryBudget(factory);
+                    factory->Release();
+                }
+                adapter->Release();
+            }
+            dxgi->Release();
+        });
+    }
     if (FAILED(hr) || !device || !*device || !gw::GetConfig().watchDeviceRemoved) return;
     ID3D11Device* d = *device;
     if (!gw::Guard("device-removed watch", [&] { WatchForRemoval(d); }))

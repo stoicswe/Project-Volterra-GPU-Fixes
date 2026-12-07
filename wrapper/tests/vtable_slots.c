@@ -21,6 +21,9 @@ CHECK_SLOT(IDXGISwapChainVtbl, ResizeBuffers, 13);
 CHECK_SLOT(IDXGISwapChain1Vtbl, Present1, 22);
 CHECK_SLOT(IDXGISwapChain3Vtbl, ResizeBuffers1, 39);
 
+/* memory_budget_win.cpp */
+CHECK_SLOT(IDXGIAdapter3Vtbl, QueryVideoMemoryInfo, 14);
+
 /* device_hooks.cpp */
 CHECK_SLOT(ID3D12DeviceVtbl, CreateCommandQueue, 8);
 CHECK_SLOT(ID3D12DeviceVtbl, CreateCommandAllocator, 9);

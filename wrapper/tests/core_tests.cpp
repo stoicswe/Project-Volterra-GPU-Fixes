@@ -14,6 +14,7 @@
 #include "../core/pacing.h"
 #include "../core/policy.h"
 #include "../core/reset_guard.h"
+#include "../core/memory_budget.h"
 #include "mini_test.h"
 
 using namespace gw;
@@ -538,4 +539,39 @@ TEST(reset_guard_rule_is_read) {
     ParseConfig(R"({"rules": {"resetGuard": 9}})", &bad, &w);
     CHECK_EQ(bad.resetGuard, 0);
     CHECK(AnyContains(w, "'resetGuard'"));
+}
+
+// ------------------------------------------------------------ memory budget --
+TEST(memory_budget_scales_without_overflow) {
+    CHECK_EQ(ScaledBudget(1000, 70), uint64_t(700));
+    CHECK_EQ(ScaledBudget(999, 50), uint64_t(499));
+    CHECK_EQ(ScaledBudget(UINT64_MAX, 50), UINT64_MAX / 2);
+    CHECK_EQ(ScaledBudget(8ull << 30, 0), 8ull << 30);    // off
+    CHECK_EQ(ScaledBudget(8ull << 30, 100), 8ull << 30);  // off
+    CHECK_EQ(ScaledBudget(0, 70), uint64_t(0));
+}
+
+TEST(memory_budget_logs_once_per_episode) {
+    BudgetWatch w;
+    CHECK(!w.OnQuery(100, 200));
+    CHECK(w.OnQuery(250, 200));   // went over
+    CHECK(!w.OnQuery(260, 200));  // still over: no new line
+    CHECK(!w.OnQuery(150, 200));  // back under
+    CHECK(w.OnQuery(300, 200));   // over again
+    CHECK_EQ(w.Episodes(), 2);
+    CHECK(!w.OnQuery(300, 0));    // no budget reported: never "over"
+}
+
+TEST(memory_budget_rule_is_read_and_clamped) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"rules": {"memoryBudgetPercent": 70}})", &c, &w);
+    CHECK_EQ(c.memoryBudgetPercent, 70);
+    Config low;
+    ParseConfig(R"({"rules": {"memoryBudgetPercent": 3}})", &low, &w);
+    CHECK_EQ(low.memoryBudgetPercent, 10);
+    CHECK(AnyContains(w, "would starve the game"));
+    Config bad;
+    ParseConfig(R"({"rules": {"memoryBudgetPercent": 150}})", &bad, &w);
+    CHECK_EQ(bad.memoryBudgetPercent, 0);
 }

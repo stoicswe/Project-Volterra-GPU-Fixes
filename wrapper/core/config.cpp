@@ -178,6 +178,12 @@ void ParseObject(const std::string& text, size_t start, bool rules, Config* out,
                 SetBool(key, lit, &out->presentFixes, w);
             } else if (key == "copyQueueToDirect") {
                 SetBool(key, lit, &out->copyQueueToDirect, w);
+            } else if (key == "memoryBudgetPercent") {
+                ReadInt(key, lit, 0, 100, &out->memoryBudgetPercent, w, " (0 = off)");
+                if (out->memoryBudgetPercent > 0 && out->memoryBudgetPercent < 10) {
+                    w->push_back("'memoryBudgetPercent' below 10 would starve the game; using 10");
+                    out->memoryBudgetPercent = 10;
+                }
             } else if (key == "resetGuard") {
                 ReadInt(key, lit, 0, 4, &out->resetGuard, w, " (0 = off)");
             } else if (key == "logPipelineErrors") {

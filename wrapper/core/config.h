@@ -23,6 +23,7 @@ struct Config {
     int  maxFrameLatency = 0;        // max frames queued on the GPU, 0 = game's choice (1-16)
     bool presentFixes = false;       // a crash inside Present drops the frame instead of the game
     bool copyQueueToDirect = false;  // D3D12 copy queues/lists become direct ones (driver copy-queue crashes)
+    int  memoryBudgetPercent = 0;    // report this % of the video memory budget to the game (0 = off, 10-100)
     int  resetGuard = 0;             // after N GPU resets within 60 s, refuse new devices (0 = off, 1-4)
     bool logPipelineErrors = false;  // D3D12: log rejected pipeline states and feature checks
 };

@@ -605,6 +605,36 @@ std::map<std::string, Scenario> Scenarios() {
         dev->Release();
     }};
 
+    // memoryBudgetPercent: the game sees that share of the real budget.
+    s["memory_budget_is_scaled"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "rules": {"memoryBudgetPercent": 50}})",
+        [](Proxies& p, const std::wstring&) {
+            IDXGIAdapter* warp = WarpAdapter(p);
+            if (!warp) return;
+            IDXGIAdapter3* a3 = nullptr;
+            if (FAILED(warp->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3))) || !a3) {
+                std::printf("    (skipped: IDXGIAdapter3 not available)\n");
+                warp->Release();
+                return;
+            }
+            DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+            HRESULT hr = a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+            EXPECT(SUCCEEDED(hr), "QueryVideoMemoryInfo: 0x%08lX", hr);
+            a3->Release();
+            warp->Release();
+            // The log line carries both numbers: "reporting <scaled> of <real> bytes (50%)".
+            const std::string log = ReadAll(LogDir() + L"dxgi.log");
+            const size_t at = log.find("memory budget: reporting ");
+            EXPECT(at != std::string::npos, "scaled budget not logged");
+            if (at == std::string::npos) return;
+            unsigned long long scaled = 0, realBudget = 0;
+            EXPECT(std::sscanf(log.c_str() + at, "memory budget: reporting %llu of %llu", &scaled, &realBudget) == 2,
+                   "could not read the budget line");
+            EXPECT(info.Budget == scaled, "game saw %llu, log says %llu", (unsigned long long)info.Budget, scaled);
+            EXPECT(realBudget == 0 || (scaled * 2 <= realBudget && scaled * 2 + 2 >= realBudget),
+                   "budget %llu is not half of %llu", scaled, realBudget);
+        }};
+
     s["bad_config_uses_defaults"] = {"{ \"level\": \"high\", \"dred\": maybe ", [](Proxies& p, const std::wstring&) {
         ID3D12Device* dev = CreateD3D12(p);
         if (dev) { UseDevice(dev); dev->Release(); }
