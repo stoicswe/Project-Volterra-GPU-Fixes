@@ -77,6 +77,7 @@ jobs:
       # The same tests built as x64 and run under Windows' x64 emulation
       # against the ARM64EC proxies: the way every x64 game loads them.
       - name: Test wrapper in an emulated x64 program
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           cmake -S . -B build-x64 -A x64 -DGW_HOST_TESTS_ONLY=ON "-DGW_PROXY_DIR=${{ github.workspace }}/build/Release"

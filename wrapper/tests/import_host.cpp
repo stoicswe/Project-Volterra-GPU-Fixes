@@ -224,12 +224,14 @@ int RunParent(const std::wstring& dllDir) {
     GetTempPathW(MAX_PATH, temp);
     std::wstring root = std::wstring(temp) + L"gw-import-" + std::to_wstring(GetCurrentProcessId());
     std::wstring game = root + L"\\game", appdata = root + L"\\appdata";
-    CreateDirectoryW(root.c_str(), nullptr);
-    CreateDirectoryW(game.c_str(), nullptr);
-    CreateDirectoryW(appdata.c_str(), nullptr);
-    std::wstring hostExe = game + L"\\GameHost.exe";
-    if (!CopyFileW(ModulePath(nullptr).c_str(), hostExe.c_str(), FALSE)) {
-        std::printf("could not copy the host (error %lu)\n", GetLastError());
+    for (const std::wstring& d : {root, game, appdata})
+        if (!CreateDirectoryW(d.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            std::printf("could not create %ls (error %lu)\n", d.c_str(), GetLastError());
+            return 1;
+        }
+    std::wstring self = ModulePath(nullptr), hostExe = game + L"\\GameHost.exe";
+    if (!CopyFileW(self.c_str(), hostExe.c_str(), FALSE)) {
+        std::printf("could not copy %ls to %ls (error %lu)\n", self.c_str(), hostExe.c_str(), GetLastError());
         return 1;
     }
     for (const wchar_t* dll : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll"})
