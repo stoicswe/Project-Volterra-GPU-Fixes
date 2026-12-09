@@ -131,14 +131,15 @@ public class GameFixServiceTests
         s.Refresh();
         var g = Peak(s);
 
-        for (int level = 2; level <= 4; level++)
+        for (int level = 2; level <= 5; level++)
         {
             var o = s.Escalate(g, "test crash");
             Assert.True(o.Ok, o.UserSummary);
             Assert.Equal(level, s.State.For(g.AppId).Level);
             Assert.Contains($"\"level\": {level}", File.ReadAllText(Path.Combine(dir, "gpuwrap.json")));
+            if (level == 4) Assert.Contains("\"d3d11On12\": true", File.ReadAllText(Path.Combine(dir, "gpuwrap.json")));
         }
-        Assert.Contains("\"d3d11On12\": true", File.ReadAllText(Path.Combine(dir, "gpuwrap.json")));
+        Assert.Contains("\"softwareGpu\": true", File.ReadAllText(Path.Combine(dir, "gpuwrap.json")));
 
         var last = s.Escalate(g, "still crashing");
         Assert.True(last.Has(Problem.NoStrongerFix));

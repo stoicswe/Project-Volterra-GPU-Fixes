@@ -32,7 +32,7 @@ public class ProfileStoreTests
         var store = new ProfileStore(TestEnv.RepoProfilesDir());
         var p = store.For(new GameInfo { AppId = TestEnv.Peak, Name = "PEAK", InstallDir = "" });
         Assert.Same(p.Levels[0], p.Level(0));
-        Assert.Same(p.Levels[3], p.Level(99));
+        Assert.Same(p.Levels[^1], p.Level(99));
     }
 
     [Fact]
