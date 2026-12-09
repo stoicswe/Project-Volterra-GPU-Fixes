@@ -63,6 +63,14 @@ public sealed class FakeSystem : ISystem
     public bool GpuResetSince(DateTime utc) =>
         GpuResetThrows ? throw new InvalidOperationException("event log unavailable (test)") : GpuReset;
 
+    public DateTime? BootUtc;
+    public DateTime? LastBootUtc => BootUtc;
+    public List<SystemCrashEvent> SystemCrashes = new();
+    public bool SystemCrashesThrow;
+    public IReadOnlyList<SystemCrashEvent> SystemCrashesSince(DateTime utc) =>
+        SystemCrashesThrow ? throw new InvalidOperationException("event log unavailable (test)")
+                           : SystemCrashes.Where(e => e.TimeUtc >= utc).OrderBy(e => e.TimeUtc).ToList();
+
     public bool CreateRestorePoint(string description)
     {
         RestorePointCalls++;

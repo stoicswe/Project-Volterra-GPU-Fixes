@@ -30,8 +30,11 @@ public sealed class CrashWatcher : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly GameFixService _service;
+    private readonly ISystem _system;
     private readonly CrashDetector _detector;
     private readonly FailureLog _failures;
+    private readonly RunTracker _runs;
+    private bool _checkedInterrupted;
     /// <summary>The game whose logs a click on the balloon fallback saves.</summary>
     private GameInfo? _notifiedGame;
     private readonly SynchronizationContext _ui;
@@ -42,10 +45,12 @@ public sealed class CrashWatcher : ApplicationContext
 
     public CrashWatcher(AppLayout layout, ISystem system)
     {
+        _system = system;
         _service = new GameFixService(layout, system);
         _detector = new CrashDetector(layout, system, Path.GetTempPath(),
                                       Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _failures = new FailureLog(layout, _detector, Path.GetTempPath(), _service);
+        _runs = new RunTracker(layout);
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         // Toast buttons and clicks arrive on a worker thread; handle them on ours.
         ToastNotificationManagerCompat.OnActivated += e => _ui.Post(_ => OnToastActivated(e.Argument), null);
@@ -90,6 +95,11 @@ public sealed class CrashWatcher : ApplicationContext
                 _service.Refresh();
                 _lastRefresh = DateTime.UtcNow;
             }
+            if (!_checkedInterrupted)
+            {
+                _checkedInterrupted = true;
+                CheckInterruptedRuns();
+            }
             FindStartedGames();
             CheckExitedGames();
             _tickFailures = 0;
@@ -116,6 +126,7 @@ public sealed class CrashWatcher : ApplicationContext
             catch (Exception) { start = DateTime.UtcNow; }
             var handle = NativeProcess.Open(p.Id, out var error);
             _running[p.Id] = new Running(g, p, handle, start);
+            _runs.Started(new TrackedRun(g.AppId, p.Id, start, _service.State.For(g.AppId).Level));
             AppLog.Info("watcher", $"{g.Name} started (pid {p.Id})"
                                    + (handle == null ? $"; can't read its exit code later (error {error})" : ""));
         }
@@ -130,6 +141,7 @@ public sealed class CrashWatcher : ApplicationContext
             catch (Exception) { exited = true; }
             if (!exited) continue;
             _running.Remove(pid);
+            _runs.Ended(pid);
 
             int? code = null;
             try { code = r.Handle != null ? NativeProcess.ExitCode(r.Handle) : r.Process.ExitCode; }
@@ -140,21 +152,61 @@ public sealed class CrashWatcher : ApplicationContext
 
             _service.Reload();
             var run = new GameRun(r.Game, r.StartUtc, DateTime.UtcNow, code);
-            var verdict = _detector.Evaluate(run);
-            var diagnosis = _failures.Check(run, verdict);
-            var fixOn = _service.State.For(r.Game.AppId).Enabled;
-            var response = fixOn ? _service.HandleRun(r.Game, verdict) : null;
-            if (diagnosis == null && response == null) continue;
+            Respond(run, _detector.Evaluate(run));
+        }
+    }
 
-            if (response != null)
-                Notify(response.Title, (diagnosis != null ? diagnosis.WhatHappened + " " : "") + response.Message, r.Game);
-            else
-                Notify(diagnosis!.Title, $"{diagnosis.WhatHappened} {diagnosis.WhatToTry}", r.Game);
-            if (response?.NeedsSteamRestart == true)
+    /// <summary>Games that were running when the watcher last stopped without
+    /// seeing them end. If Windows restarted in between and the System log says it
+    /// went down unexpectedly, the game took the PC with it: treat that as the most
+    /// serious kind of crash. Games still running are picked up again as usual.</summary>
+    private void CheckInterruptedRuns()
+    {
+        foreach (var t in _runs.Load())
+        {
+            var g = _service.Find(t.AppId);
+            bool alive = false;
+            try
             {
-                var o = _service.ApplyLaunchOptions(new[] { r.Game });
-                if (!o.Ok) Notify($"Couldn't finish the fix for {r.Game.Name}", o.UserSummary);
+                using var p = Process.GetProcessById(t.Pid);
+                alive = g?.ExePath != null && !p.HasExited
+                        && string.Equals(p.ProcessName, Path.GetFileNameWithoutExtension(g.ExePath), StringComparison.OrdinalIgnoreCase);
             }
+            catch (Exception) { }  // gone
+            if (alive) continue;
+            _runs.Ended(t.Pid);
+            if (g == null) continue;
+
+            var verdict = _detector.EvaluateInterrupted(g, t);
+            if (verdict == null)
+            {
+                AppLog.Info("watcher", $"{g.Name} (pid {t.Pid}) ended while the watcher wasn't running; Windows didn't restart, so nothing is known about it");
+                continue;
+            }
+            AppLog.Info("watcher", $"{g.Name} (pid {t.Pid}) was running when Windows last went down: {verdict.Reason}");
+            _service.Reload();
+            Respond(new GameRun(g, t.StartUtc, BootOr(t.StartUtc), null), verdict);
+        }
+    }
+
+    private DateTime BootOr(DateTime fallback) => _system.LastBootUtc ?? fallback;
+
+    private void Respond(GameRun run, CrashVerdict verdict)
+    {
+        var game = run.Game;
+        var diagnosis = _failures.Check(run, verdict);
+        var fixOn = _service.State.For(game.AppId).Enabled;
+        var response = fixOn ? _service.HandleRun(game, verdict) : null;
+        if (diagnosis == null && response == null) return;
+
+        if (response != null)
+            Notify(response.Title, (diagnosis != null ? diagnosis.WhatHappened + " " : "") + response.Message, game);
+        else
+            Notify(diagnosis!.Title, $"{diagnosis.WhatHappened} {diagnosis.WhatToTry}", game);
+        if (response?.NeedsSteamRestart == true)
+        {
+            var o = _service.ApplyLaunchOptions(new[] { game });
+            if (!o.Ok) Notify($"Couldn't finish the fix for {game.Name}", o.UserSummary);
         }
     }
 

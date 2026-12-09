@@ -12,7 +12,7 @@ public class ProfileStoreTests
         var store = new ProfileStore(TestEnv.RepoProfilesDir());
         Assert.True(store.HasOwnProfile(TestEnv.Peak));
         var peak = store.For(new GameInfo { AppId = TestEnv.Peak, Name = "PEAK", InstallDir = "" });
-        Assert.Equal(4, peak.MaxLevel);
+        Assert.Equal(5, peak.MaxLevel);
         Assert.Equal("-force-d3d11 -gpuCulling false", peak.Level(1).LaunchOptions);
         Assert.All(peak.Levels, l => Assert.NotNull(l.Wrapper));
         Assert.False(log.Has(Platform.LogLevel.Warn, "skipped"), log.Dump());

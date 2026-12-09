@@ -90,6 +90,48 @@ public sealed class WindowsSystem : ISystem
         return ev != null;
     }
 
+    // GetTickCount64 counts from the last cold start and keeps counting through
+    // sleep and Fast Startup; a crash or forced power-off always resets it.
+    public DateTime? LastBootUtc => DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
+    public IReadOnlyList<SystemCrashEvent> SystemCrashesSince(DateTime utc)
+    {
+        var q = new EventLogQuery("System", PathType.LogName,
+            "*[System[(" +
+            "(Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or " +
+            "(Provider[@Name='EventLog'] and EventID=6008) or " +
+            "(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)" +
+            $") and TimeCreated[@SystemTime>='{utc:yyyy-MM-ddTHH:mm:ss.fffZ}']]]");
+        var list = new List<SystemCrashEvent>();
+        using var reader = new EventLogReader(q);
+        for (var ev = reader.ReadEvent(); ev != null && list.Count < 50; ev = reader.ReadEvent())
+        {
+            using (ev)
+            {
+                var time = ev.TimeCreated?.ToUniversalTime() ?? utc;
+                uint code = 0;
+                try
+                {
+                    // Kernel-Power 41: BugcheckCode is the first data field (a number).
+                    // BugCheck 1001: the first field is text like "0x00000116 (0x..., ...)".
+                    var first = ev.Properties.Count > 0 ? ev.Properties[0].Value : null;
+                    if (ev.Id == 41 && first != null) code = Convert.ToUInt32(first);
+                    else if (ev.Id == 1001 && first is string s && s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                        code = Convert.ToUInt32(s[2..].Split(' ', '(')[0], 16);
+                }
+                catch (Exception ex) when (ex is FormatException or OverflowException or InvalidCastException) { }
+                var source = ev.Id switch
+                {
+                    41 => "Kernel-Power 41 (rebooted without shutting down)",
+                    6008 => "EventLog 6008 (unexpected shutdown)",
+                    _ => "BugCheck 1001 (Windows stopped with an error)",
+                };
+                list.Add(new SystemCrashEvent(time, source, code));
+            }
+        }
+        return list.OrderBy(e => e.TimeUtc).ToList();
+    }
+
     public bool CreateRestorePoint(string description)
     {
         // Best effort: System Restore may be off, and Windows allows one restore

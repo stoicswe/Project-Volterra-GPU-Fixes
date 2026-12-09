@@ -160,6 +160,7 @@ void WriteRaw(const char* text) {
 // ----------------------------------------------------------- breadcrumbs ---
 constexpr uint32_t kCrumbCapacity = 4096;
 CrumbHeader* g_crumbs = nullptr;
+size_t g_crumbBytes = 0;
 INIT_ONCE g_crumbOnce = INIT_ONCE_STATIC_INIT;
 
 BOOL CALLBACK InitCrumbs(PINIT_ONCE, PVOID, PVOID*) {
@@ -186,6 +187,7 @@ BOOL CALLBACK InitCrumbs(PINIT_ONCE, PVOID, PVOID*) {
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
     g_crumbs = CrumbInit(view, size, kCrumbCapacity, fq.QuadPart, GetCurrentProcessId(), ModuleTag());
+    g_crumbBytes = size;
     return TRUE;
 }
 
@@ -296,6 +298,10 @@ void Breadcrumb(Crumb id, uint64_t a, uint64_t b, const char* text) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     CrumbAppend(g_crumbs, t.QuadPart, GetCurrentThreadId(), static_cast<uint32_t>(id), a, b, text);
+    // Breadcrumbs are rare (device creation, exports, warnings), so push each one
+    // to disk now. Without this a whole-PC crash (bugcheck, power-off) loses the
+    // mapped pages and the file comes back as all zeros: seen with PEAK, Dec 8.
+    FlushViewOfFile(g_crumbs, g_crumbBytes);
 }
 
 bool Guarded(const char* what, GuardFn fn, void* ctx, unsigned long* exceptionCode) {

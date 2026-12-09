@@ -34,6 +34,16 @@ public interface ISystem
     /// May throw if the event log can't be read.</summary>
     bool GpuResetSince(DateTime utc);
 
+    /// <summary>When Windows last started from cold (not counting sleep or Fast
+    /// Startup resumes). A crash or forced power-off always means a cold start.
+    /// Null if unknown.</summary>
+    DateTime? LastBootUtc { get; }
+
+    /// <summary>Signs in the System log that Windows went down without shutting
+    /// down properly since then: Kernel-Power 41, EventLog 6008 and BugCheck 1001,
+    /// oldest first. May throw if the event log can't be read.</summary>
+    IReadOnlyList<SystemCrashEvent> SystemCrashesSince(DateTime utc);
+
     /// <summary>Best effort. False when System Restore is off or rate-limited.</summary>
     bool CreateRestorePoint(string description);
 
@@ -44,6 +54,41 @@ public interface ISystem
 
     void StartWatcher();
     void StopWatcher();
+}
+
+/// <summary>One "Windows went down" event. <paramref name="BugcheckCode"/> is 0 when
+/// Windows recorded no stop code (hard freeze, power button, power loss).</summary>
+public sealed record SystemCrashEvent(DateTime TimeUtc, string Source, uint BugcheckCode)
+{
+    /// <summary>Stop codes seen with graphics-driver crashes, and the common others.</summary>
+    public static readonly IReadOnlyDictionary<uint, string> Names = new Dictionary<uint, string>
+    {
+        [0x0A] = "IRQL_NOT_LESS_OR_EQUAL",
+        [0x1A] = "MEMORY_MANAGEMENT",
+        [0x1E] = "KMODE_EXCEPTION_NOT_HANDLED",
+        [0x3B] = "SYSTEM_SERVICE_EXCEPTION",
+        [0x50] = "PAGE_FAULT_IN_NONPAGED_AREA",
+        [0x7E] = "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+        [0x9F] = "DRIVER_POWER_STATE_FAILURE",
+        [0xD1] = "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        [0xEF] = "CRITICAL_PROCESS_DIED",
+        [0x10E] = "VIDEO_MEMORY_MANAGEMENT_INTERNAL",
+        [0x113] = "VIDEO_DXGKRNL_FATAL_ERROR",
+        [0x116] = "VIDEO_TDR_FAILURE",
+        [0x117] = "VIDEO_TDR_TIMEOUT_DETECTED",
+        [0x119] = "VIDEO_SCHEDULER_INTERNAL_ERROR",
+        [0x133] = "DPC_WATCHDOG_VIOLATION",
+        [0x139] = "KERNEL_SECURITY_CHECK_FAILURE",
+        [0x141] = "VIDEO_ENGINE_TIMEOUT_DETECTED",
+        [0x15F] = "CONNECTED_STANDBY_WATCHDOG_TIMEOUT_LIVEDUMP",
+    };
+
+    /// <summary>Stop codes that point at the graphics stack (dxgkrnl or the GPU driver).</summary>
+    public bool IsGraphics => BugcheckCode is 0x10E or 0x113 or 0x116 or 0x117 or 0x119 or 0x141;
+
+    public string Describe() => BugcheckCode == 0
+        ? $"{Source}: no stop code (the PC froze or lost power)"
+        : $"{Source}: stop code 0x{BugcheckCode:X} {Names.GetValueOrDefault(BugcheckCode, "")}".TrimEnd();
 }
 
 /// <summary>HKEY_LOCAL_MACHINE, 64-bit view, DWORD values only.</summary>

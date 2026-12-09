@@ -329,6 +329,41 @@ std::map<std::string, Scenario> Scenarios() {
         }
     }};
 
+    // softwareGpu: a hardware request (with the video flag Unity uses for its
+    // second device) comes back as a WARP device, even with d3d11On12 also on.
+    s["software_gpu_gives_warp"] = {
+        R"({"writtenBy": "Game Fixer", "profile": "smoke", "level": 5, "rules": {"softwareGpu": true, "d3d11On12": true}})",
+        [](Proxies& p, const std::wstring&) {
+            using PFN_Create = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
+                                                UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+            auto create = p.Get<PFN_Create>(p.d3d11, "D3D11CreateDevice");
+            if (!create) return;
+            for (UINT flags : {static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+                               static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)}) {
+                ID3D11Device* dev = nullptr;
+                D3D_FEATURE_LEVEL fl = (D3D_FEATURE_LEVEL)0;
+                HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
+                                    &dev, &fl, nullptr);
+                EXPECT(SUCCEEDED(hr) && dev, "D3D11CreateDevice flags=0x%X 0x%08lX", flags, hr);
+                if (!dev) continue;
+                IDXGIDevice* dxgi = nullptr;
+                IDXGIAdapter* a = nullptr;
+                DXGI_ADAPTER_DESC desc = {};
+                if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) &&
+                    SUCCEEDED(dxgi->GetAdapter(&a)))
+                    a->GetDesc(&desc);
+                EXPECT(desc.VendorId == 0x1414, "adapter vendor 0x%X, expected Microsoft (WARP)", desc.VendorId);
+                ID3D11On12Device* on12 = nullptr;
+                EXPECT(FAILED(dev->QueryInterface(__uuidof(ID3D11On12Device), reinterpret_cast<void**>(&on12))),
+                       "softwareGpu must win over d3d11On12");
+                if (on12) on12->Release();
+                if (a) a->Release();
+                if (dxgi) dxgi->Release();
+                dev->Release();
+            }
+            EXPECT(LogHas(L"d3d11", "software renderer (WARP)"), "softwareGpu not logged");
+        }};
+
     // d3d11On12: a D3D11 game gets a D3D11On12 device (on the D3D12 driver),
     // both from D3D11CreateDevice and D3D11CreateDeviceAndSwapChain, and the
     // swap chain made on it presents and resizes.

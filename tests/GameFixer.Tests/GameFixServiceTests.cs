@@ -491,7 +491,7 @@ public class GameFixServiceTests
         env.AddPeak();
         var s = env.Service();
         s.Refresh();
-        s.Enable(Peak(s), 4, byUser: false);
+        s.Enable(Peak(s), s.ProfileFor(Peak(s)).MaxLevel, byUser: false);
         var r = s.HandleRun(Peak(s), new CrashVerdict(true, false, "GPU reset", "detail"));
         Assert.Contains("still crashes", r!.Title);
         Assert.True(s.State.For(TestEnv.Peak).Unsupported);

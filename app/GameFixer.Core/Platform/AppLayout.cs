@@ -30,6 +30,8 @@ public sealed class AppLayout
     public string StateFile => Path.Combine(Ensure(DataDir), "state.json");
     public string UserJournalFile => Path.Combine(Ensure(DataDir), "changes.json");
     public string AppLogFile => Path.Combine(Ensure(DataDir), "gamefixer.log");
+    /// <summary>Games the watcher saw start and not yet end (see RunTracker).</summary>
+    public string RunningFile => Path.Combine(Ensure(DataDir), "running.json");
 
     /// <summary>Registry changes are journaled machine-wide: the elevated process
     /// may run as a different Windows account than the player.</summary>

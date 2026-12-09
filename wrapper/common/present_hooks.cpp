@@ -208,6 +208,32 @@ void PollMemory(void* sc) {
     }
 }
 
+// Heartbeat: one log line every 30 s while the game presents frames. If the
+// whole PC goes down (driver bugcheck), the last heartbeat shows how long the
+// game ran and whether frames were getting slow before it happened.
+constexpr ULONGLONG kHeartbeatMs = 30000;
+SRWLOCK g_beatLock = SRWLOCK_INIT;
+ULONGLONG g_beatStart = 0, g_lastFrame = 0, g_slowest = 0;
+unsigned long long g_beatFrames = 0, g_totalFrames = 0;
+
+void Heartbeat() {
+    const ULONGLONG now = GetTickCount64();
+    AcquireSRWLockExclusive(&g_beatLock);
+    if (g_beatStart == 0) g_beatStart = now;
+    if (g_lastFrame != 0 && now - g_lastFrame > g_slowest) g_slowest = now - g_lastFrame;
+    g_lastFrame = now;
+    ++g_beatFrames;
+    ++g_totalFrames;
+    const bool due = now - g_beatStart >= kHeartbeatMs;
+    const ULONGLONG span = now - g_beatStart, slowest = g_slowest;
+    const unsigned long long frames = g_beatFrames, total = g_totalFrames;
+    if (due) { g_beatStart = now; g_beatFrames = 0; g_slowest = 0; }
+    ReleaseSRWLockExclusive(&g_beatLock);
+    if (due)
+        Log("heartbeat: %llu frames in %llu s (%.1f fps), slowest frame %llu ms, %llu frames in total", frames,
+            span / 1000, span ? frames * 1000.0 / static_cast<double>(span) : 0.0, slowest, total);
+}
+
 template <typename Call>
 HRESULT GuardedPresent(void* sc, UINT flags, Call&& call) {
     const bool test = (flags & DXGI_PRESENT_TEST) != 0;
@@ -236,6 +262,7 @@ HRESULT GuardedPresent(void* sc, UINT flags, Call&& call) {
     }
 
     if (!test) {
+        Heartbeat();
         if (FAILED(hr) && !g_loggedPresentError.exchange(true))
             Log("Present -> 0x%08lX %s: %s", hr, HrName(static_cast<uint32_t>(hr)), HrMeaning(static_cast<uint32_t>(hr)));
         if (GetConfig().memoryWatch) Guard("memory watch", [&] { PollMemory(sc); });

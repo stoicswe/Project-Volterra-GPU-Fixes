@@ -11,7 +11,8 @@ public sealed record GameRun(GameInfo Game, DateTime StartUtc, DateTime EndUtc, 
 /// couldn't load them), so the fix is to turn the wrapper off, not to escalate.</param>
 /// <param name="Reason">Short reason, shown in "Save a report" and the log.</param>
 /// <param name="Detail">Everything we found, for the log.</param>
-public sealed record CrashVerdict(bool Crashed, bool WrapperSuspect, string Reason, string Detail)
+/// <param name="SystemCrash">The whole PC went down (bugcheck or hard freeze) while the game ran.</param>
+public sealed record CrashVerdict(bool Crashed, bool WrapperSuspect, string Reason, string Detail, bool SystemCrash = false)
 {
     public static CrashVerdict Normal(string detail) => new(false, false, "normal exit", detail);
 }
@@ -196,6 +197,66 @@ public sealed class CrashDetector
         }
 
         return CrashVerdict.Normal(Join(detail));
+    }
+
+    /// <summary>Start of the verdict reason when the whole PC went down during the run.</summary>
+    public const string SystemCrashReason = "the whole PC went down while the game was running";
+
+    /// <summary>
+    /// A run the watcher saw start but never saw end (still in running.json at the
+    /// next watcher start). Null when Windows hasn't restarted since the game
+    /// started: the watcher was only closed, so nothing is known about the run.
+    /// Otherwise the System log decides: Kernel-Power 41 / EventLog 6008 /
+    /// BugCheck 1001 after the start mean Windows went down; none means a normal
+    /// restart or shutdown with the game open.
+    /// </summary>
+    public CrashVerdict? EvaluateInterrupted(GameInfo g, TrackedRun run)
+    {
+        var boot = _system.LastBootUtc;
+        if (boot is not DateTime b || b <= run.StartUtc) return null;
+
+        var detail = new List<string>
+        {
+            $"started {run.StartUtc:u} at fix level {run.Level}",
+            $"Windows started again {b:u} (game ran at most {(b - run.StartUtc).TotalMinutes:0.#} min)",
+        };
+        var lastLine = UnityLastLineIfUnfinished(g, run.StartUtc);
+        if (lastLine != null) detail.Add($"Player.log ends without shutting down; last line: {lastLine}");
+
+        IReadOnlyList<SystemCrashEvent> events;
+        try
+        {
+            // Windows logs these during the next start, so allow a few minutes after boot.
+            events = _system.SystemCrashesSince(run.StartUtc).Where(e => e.TimeUtc <= b.AddMinutes(10)).ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("crash", "could not read the Windows event log; using the game's log to tell a crash from a restart", ex);
+            detail.Add("event log unreadable");
+            return lastLine != null
+                ? new CrashVerdict(true, false, $"{SystemCrashReason} (Windows restarted and the game's log stops mid-game)", Join(detail), SystemCrash: true)
+                : CrashVerdict.Normal(Join(detail));
+        }
+
+        if (events.Count == 0)
+        {
+            detail.Add("no unexpected-shutdown events: Windows was restarted or shut down normally");
+            return CrashVerdict.Normal(Join(detail));
+        }
+        foreach (var e in events) detail.Add($"{e.TimeUtc:u} {e.Describe()}");
+        var best = events.FirstOrDefault(e => e.BugcheckCode != 0) ?? events[0];
+        return new CrashVerdict(true, false, $"{SystemCrashReason} ({best.Describe()})", Join(detail), SystemCrash: true);
+    }
+
+    /// <summary>Last line of a Unity game's Player.log written since then, when the log has no shutdown lines.</summary>
+    private string? UnityLastLineIfUnfinished(GameInfo g, DateTime sinceUtc)
+    {
+        if (g.UnityCompany is not { } company || g.UnityProduct is not { } product) return null;
+        var log = Path.Combine(UnityLogDir(company, product), "Player.log");
+        if (!File.Exists(log) || File.GetLastWriteTimeUtc(log) < sinceUtc) return null;
+        var tail = Tail(log, 64 * 1024);
+        if (tail == null || UnityShutdownLines.Any(m => tail.Contains(m, StringComparison.Ordinal))) return null;
+        return LastLine(tail);
     }
 
     public string UnityLogDir(string company, string product) =>

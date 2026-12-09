@@ -23,6 +23,7 @@ public enum FailureKind
     ShaderRejected,        // the driver rejected a pipeline (shader set) and the game then crashed
     ResetGuardStopped,     // repeated GPU resets; the wrapper refused new devices to protect Windows
     CpuInstruction,        // illegal instruction: the x64 emulator couldn't run a CPU instruction (AVX before 24H2)
+    SystemCrash,           // the whole PC went down (graphics driver bugcheck or hard freeze) while the game ran
 }
 
 /// <summary>One fact found in a log, with where it came from.</summary>
@@ -104,6 +105,16 @@ public static class Diagnoser
             return Make(FailureKind.WrapperBlockedStart, $"{name} couldn't start with crash protection",
                 "Windows couldn't load Game Fixer's crash protection files for this game, so the game closed straight away.",
                 "Crash protection has been turned off for this game. Start it again from Steam.", fatal);
+        }
+
+        if (verdict.SystemCrash)
+        {
+            bool graphics = verdict.Reason.Contains("VIDEO_", StringComparison.Ordinal);
+            return Make(FailureKind.SystemCrash, $"Your PC restarted while {name} was running",
+                graphics
+                    ? "The graphics driver stopped responding, Windows couldn't restart it, and the whole PC restarted. This is a driver crash, not the game itself."
+                    : "Windows went down while the game was running (black screen, then a restart). With a game running, the graphics driver is the most likely cause.",
+                "Game Fixer stepped back to a gentler fix level. Lower the game's graphics settings and frame rate limit. If it happens again, save the logs and send them.");
         }
 
         if (verdict.Reason.StartsWith(CrashDetector.ResetGuardReason))

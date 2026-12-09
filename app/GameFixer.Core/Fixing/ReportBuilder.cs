@@ -37,6 +37,15 @@ public static class ReportBuilder
             try { resets = system.GpuResetSince(DateTime.UtcNow.AddDays(-7)) ? "yes" : "no"; }
             catch (Exception ex) { resets = $"unknown ({ex.Message})"; }
             summary.AppendLine($"GPU resets (event 4101) in the last 7 days: {resets}");
+            summary.AppendLine($"Windows last started: {(system.LastBootUtc is DateTime boot ? boot.ToString("u") : "unknown")}");
+            try
+            {
+                var crashes = system.SystemCrashesSince(DateTime.UtcNow.AddDays(-7));
+                summary.AppendLine($"Unexpected restarts in the last 7 days: {(crashes.Count == 0 ? "none" : crashes.Count.ToString())}");
+                foreach (var c in crashes.TakeLast(20)) summary.AppendLine($"  {c.TimeUtc:u} {c.Describe()}");
+            }
+            catch (Exception ex) { summary.AppendLine($"Unexpected restarts in the last 7 days: unknown ({ex.Message})"); }
+            ListCrashFiles(summary);
 
             foreach (var g in service.Games)
             {
@@ -47,6 +56,8 @@ public static class ReportBuilder
                 summary.AppendLine($"  exe={g.ExePath} unity={g.IsUnity} machine=0x{g.ExeMachine:X4} antiCheat={g.AntiCheat} otherMod={g.ForeignProxy}");
                 summary.AppendLine($"  {service.Describe(g)}");
                 summary.AppendLine($"  last crash: {st.LastCrashUtc:u} {st.LastCrashReason}");
+                if (st.SystemCrashes > 0)
+                    summary.AppendLine($"  whole-PC crashes while running: {st.SystemCrashes} (lowest level: {st.SystemCrashLevel})");
                 if (st.WrapperDisabled) summary.AppendLine($"  wrapper turned off: {st.WrapperDisabledReason}");
                 if (g.UnityCompany != null && g.UnityProduct != null)
                 {
@@ -82,6 +93,30 @@ public static class ReportBuilder
         }
         AppLog.Info("report", $"saved {zipPath} ({skipped.Count} item(s) skipped)");
         return zipPath;
+    }
+
+    /// <summary>Names (not contents: they need admin and can be huge) of Windows'
+    /// own crash dumps, so a report shows whether Windows saved one.</summary>
+    private static void ListCrashFiles(StringBuilder summary)
+    {
+        var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (string.IsNullOrEmpty(win)) return;
+        foreach (var sub in new[] { "Minidump", Path.Combine("LiveKernelReports", "WATCHDOG"), "LiveKernelReports" })
+        {
+            var dir = Path.Combine(win, sub);
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                var files = new DirectoryInfo(dir).EnumerateFiles("*.dmp").OrderByDescending(f => f.LastWriteTimeUtc).Take(10).ToList();
+                if (files.Count == 0) continue;
+                summary.AppendLine($"Crash dumps in {dir}:");
+                foreach (var f in files) summary.AppendLine($"  {f.LastWriteTimeUtc:u} {f.Name} ({f.Length >> 10} KB)");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                summary.AppendLine($"Crash dumps in {dir}: can't list ({ex.Message})");
+            }
+        }
     }
 
     private static void AddFile(ZipArchive zip, string path, string name, List<string> skipped)

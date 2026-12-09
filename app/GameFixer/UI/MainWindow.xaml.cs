@@ -129,7 +129,19 @@ public partial class MainWindow : FluentWindow
         var g = row.Game;
         await RunBusy($"Trying a stronger fix for {g.Name}...", () =>
         {
-            var o = _service.Escalate(g, "player asked for a stronger fix");
+            var o = _service.Escalate(g, "player asked for a stronger fix", byUser: true);
+            if (_service.LaunchOptionsOutOfDate(g)) o.Merge(ApplyLaunchOptions(new() { g }));
+            return o;
+        });
+    }
+
+    private async void OnGentlerClick(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is not { } row || _busy) return;
+        var g = row.Game;
+        await RunBusy($"Switching {g.Name} to a gentler fix...", () =>
+        {
+            var o = _service.StepDown(g);
             if (_service.LaunchOptionsOutOfDate(g)) o.Merge(ApplyLaunchOptions(new() { g }));
             return o;
         });
@@ -282,6 +294,7 @@ public partial class MainWindow : FluentWindow
             LastProblem = st.LastFailure is { } last ? $"Last problem ({last.EndUtc.ToLocalTime():g}): {last.Title}" : null,
             Enabled = st.Enabled,
             CanStronger = st.Enabled && !st.Unsupported && st.Level < _service.ProfileFor(g).MaxLevel,
+            CanGentler = st.Enabled && st.Level > 1,
         };
     }
 }

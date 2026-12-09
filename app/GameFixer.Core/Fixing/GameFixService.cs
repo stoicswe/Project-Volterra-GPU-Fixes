@@ -119,6 +119,7 @@ public sealed class GameFixService
         if (!st.Enabled) return "Not changed.";
         if (st.Unsupported) return "This game isn't supported yet. Use \"Save a report\".";
         var text = $"Fix level {st.Level} of {p.MaxLevel}: {p.Level(st.Level).Label}.";
+        if (st.SystemCrashLevel is int bad) text += $" (Level {bad} restarted the PC before.)";
         if (WrapperProblem(g) is Problem why) text += " " + why switch
         {
             Problem.AntiCheat => "(Launch options only: this game uses anti-cheat.)",
@@ -171,12 +172,26 @@ public sealed class GameFixService
     }
 
     /// <summary>One step up the ladder. At the top, marks the game unsupported instead.</summary>
-    public Outcome Escalate(GameInfo g, string reason)
+    /// <param name="byUser">The player pressed "Try a stronger fix": allowed to go
+    /// past the level where the whole PC went down before.</param>
+    public Outcome Escalate(GameInfo g, string reason, bool byUser = false)
     {
         var st = State.For(g.AppId);
         st.LastCrashUtc = DateTime.UtcNow;
         st.LastCrashReason = reason;
-        var max = ProfileFor(g).MaxLevel;
+        var profile = ProfileFor(g);
+        var max = profile.MaxLevel;
+        // A level that took the whole PC down is never picked automatically again,
+        // nor any level above it, except one that draws on the CPU (can't crash the PC).
+        if (!byUser && st.SystemCrashLevel is int bad && st.Level + 1 >= bad)
+        {
+            if (profile.SoftwareLevelAbove(st.Level) is int soft)
+            {
+                AppLog.Info("fix", $"{g.Name}: {reason}; level {st.Level} -> {soft} (software; level {bad} restarted the PC)");
+                return Enable(g, soft, byUser: false);
+            }
+            max = Math.Min(max, bad - 1);
+        }
         if (st.Level >= max)
         {
             st.Unsupported = true;
@@ -185,6 +200,16 @@ public sealed class GameFixService
         }
         AppLog.Info("fix", $"{g.Name}: {reason}; level {st.Level} -> {st.Level + 1}");
         return Enable(g, st.Level + 1, byUser: false);
+    }
+
+    /// <summary>"Try a gentler fix": one level down. For when a stronger level made
+    /// things worse (e.g. the PC restarts), which the watcher can't always tell.</summary>
+    public Outcome StepDown(GameInfo g)
+    {
+        var st = State.For(g.AppId);
+        if (st.Level <= 1) return new Outcome();
+        AppLog.Info("fix", $"{g.Name}: player asked for a gentler fix; level {st.Level} -> {st.Level - 1}");
+        return Enable(g, st.Level - 1, byUser: true);
     }
 
     /// <summary>Called by the watcher after every finished run of a fixed game.</summary>
@@ -200,6 +225,8 @@ public sealed class GameFixService
             return new CrashResponse($"{g.Name} couldn't start with crash protection",
                                      UserText.For(Problem.WrapperTurnedOff, g.Name), false, o);
         }
+
+        if (verdict.SystemCrash) return HandleSystemCrash(g, verdict);
 
         if (!State.AutoEscalate)
         {
@@ -218,6 +245,61 @@ public sealed class GameFixService
         var msg = steam ? "Steam will close and reopen by itself. Then play again." : "Just start the game again from Steam.";
         if (!outcome.Ok) msg += "\n\n" + outcome.UserSummary;
         return new CrashResponse($"Applied a stronger fix to {g.Name}", msg, steam, outcome);
+    }
+
+    /// <summary>
+    /// The whole PC went down while the game ran (graphics driver bugcheck or hard
+    /// freeze). A stronger level adds work-arounds, and some (D3D11On12) move the
+    /// game onto a different, less tested driver path, so climbing further is the
+    /// wrong answer here. Step one level down instead, and remember the level so
+    /// automatic escalation never picks it again. Done even with AutoEscalate off:
+    /// a level that crashes Windows must not stay on.
+    /// </summary>
+    private CrashResponse HandleSystemCrash(GameInfo g, CrashVerdict verdict)
+    {
+        var st = State.For(g.AppId);
+        var at = st.Level;
+        st.LastCrashUtc = DateTime.UtcNow;
+        st.LastCrashReason = verdict.Reason;
+        st.SystemCrashes++;
+        st.SystemCrashLevel = st.SystemCrashLevel is int prev ? Math.Min(prev, at) : at;
+        AppLog.Warn("crash", $"{g.Name}: {verdict.Reason} at level {at}; system crashes so far: {st.SystemCrashes}");
+
+        var title = $"Your PC restarted while {g.Name} was running";
+        const string tips = "Lower the game's graphics settings and frame rate limit before playing again.";
+        if (ProfileFor(g).Level(at).IsSoftware)
+        {
+            // Drawing on the CPU doesn't use the graphics driver, so this wasn't the GPU.
+            SaveState();
+            return new CrashResponse(title,
+                $"{g.Name} wasn't using the graphics chip, so this restart probably had another cause (overheating, power, or another driver). If it happens again, press \"Save a report\" and send the file.",
+                false, new Outcome());
+        }
+        // Already stepped all the way down: the GPU path itself is the problem.
+        if (at <= 1 && ProfileFor(g).SoftwareLevelAbove(at) is int soft)
+        {
+            AppLog.Info("fix", $"{g.Name}: whole-PC crash at level 1; level 1 -> {soft} (software)");
+            var o = Enable(g, soft, byUser: false);
+            bool restart = LaunchOptionsOutOfDate(g);
+            var m = $"The graphics driver crashed and took Windows down with it, even on the gentlest fix. Game Fixer switched {g.Name} to drawing on the processor instead of the graphics chip. It will be slow, but it can't crash the PC.";
+            if (restart) m += " Steam will close and reopen by itself.";
+            if (!o.Ok) m += "\n\n" + o.UserSummary;
+            return new CrashResponse(title, m, restart, o);
+        }
+        if (at <= 1)
+        {
+            SaveState();
+            return new CrashResponse(title,
+                $"The graphics driver crashed and took Windows down with it. {g.Name} is already on the gentlest fix, so Game Fixer can't do more for it yet. {tips} If it happens again, press \"Save a report\" and send the file.",
+                false, new Outcome());
+        }
+        AppLog.Info("fix", $"{g.Name}: whole-PC crash at level {at}; level {at} -> {at - 1}");
+        var outcome = Enable(g, at - 1, byUser: false);
+        bool steam = LaunchOptionsOutOfDate(g);
+        var msg = $"The graphics driver crashed and took Windows down with it. Game Fixer moved {g.Name} back to fix level {at - 1} and won't use level {at} again by itself. {tips}";
+        if (steam) msg += " Steam will close and reopen by itself.";
+        if (!outcome.Ok) msg += "\n\n" + outcome.UserSummary;
+        return new CrashResponse(title, msg, steam, outcome);
     }
 
     /// <summary>Removes the proxy DLLs from one game for good (until the player

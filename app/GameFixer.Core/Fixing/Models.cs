@@ -18,6 +18,14 @@ public sealed class Profile
     [JsonIgnore] public string FileName { get; set; } = "";
     public int MaxLevel => Levels.Count;
     public ProfileLevel Level(int level) => Levels[Math.Clamp(level, 1, Levels.Count) - 1];
+
+    /// <summary>First software-rendering level above <paramref name="level"/>, or null.</summary>
+    public int? SoftwareLevelAbove(int level)
+    {
+        for (int i = level + 1; i <= Levels.Count; i++)
+            if (Level(i).IsSoftware) return i;
+        return null;
+    }
 }
 
 public sealed class ProfileLevel
@@ -30,6 +38,12 @@ public sealed class ProfileLevel
     public string Emulation { get; set; } = "";
     /// <summary>Written as gpuwrap.json next to the game exe (plus profile/level keys).</summary>
     public JsonObject? Wrapper { get; set; }
+
+    /// <summary>The level draws on the CPU (wrapper rule softwareGpu), so it can't
+    /// crash the graphics driver or the PC.</summary>
+    [JsonIgnore]
+    public bool IsSoftware => InstallWrapper && Wrapper?["rules"]?["softwareGpu"] is JsonValue v
+                              && v.TryGetValue<bool>(out var on) && on;
 }
 
 /// <summary>A game Game Fixer found on this PC.</summary>
@@ -62,6 +76,11 @@ public sealed class GameState
     public DateTime? LastCrashUtc { get; set; }
     public string? LastCrashReason { get; set; }
     public int CrashesAtCurrentLevel { get; set; }
+    /// <summary>Times the whole PC went down while this game ran.</summary>
+    public int SystemCrashes { get; set; }
+    /// <summary>Lowest fix level at which the whole PC went down. Automatic
+    /// escalation stays below it; the player can still go higher by hand.</summary>
+    public int? SystemCrashLevel { get; set; }
     /// <summary>The wrapper DLLs stopped this game from starting; use launch options only.</summary>
     public bool WrapperDisabled { get; set; }
     public string? WrapperDisabledReason { get; set; }

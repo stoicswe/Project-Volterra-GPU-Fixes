@@ -5,7 +5,7 @@
     3527290
   ],
   "engine": "unity",
-  "notes": "Unity 6, DX12 by default. Confirmed Qualcomm crash: D3D12 copy-queue texture upload (Unity UUM-115028). D3D11 avoids Qualcomm's D3D12 driver entirely.",
+  "notes": "Unity 6, DX12 by default. Confirmed Qualcomm crash: D3D12 copy-queue texture upload (Unity UUM-115028). Dec 8 2026 on the Dev Kit: every level 1-4 restarted the whole PC (Kernel-Power 41, no stop code) about a minute after loading the Airport lobby. Level 5 draws on the CPU (WARP) so the Qualcomm driver is never used.",
   "levels": [
     {
       "label": "Use DirectX 11 and turn off GPU culling",
@@ -92,6 +92,24 @@
           "copyQueueToDirect": true,
           "resetGuard": 2,
           "maxListsPerSubmit": 4,
+          "memoryWatch": true
+        }
+      }
+    },
+    {
+      "label": "Draw on the processor instead of the graphics chip (slow, but can't crash the PC)",
+      "launchOptions": "-force-d3d11 -gpuCulling false",
+      "installWrapper": true,
+      "wrapper": {
+        "log": true,
+        "breadcrumbs": true,
+        "dred": true,
+        "watchDeviceRemoved": true,
+        "rules": {
+          "softwareGpu": true,
+          "presentFixes": true,
+          "frameCap": 30,
+          "maxFrameLatency": 1,
           "memoryWatch": true
         }
       }

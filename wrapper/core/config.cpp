@@ -194,6 +194,8 @@ void ParseObject(const std::string& text, size_t start, bool rules, Config* out,
                 SetBool(key, lit, &out->logPipelineErrors, w);
             } else if (key == "d3d11On12") {
                 SetBool(key, lit, &out->d3d11On12, w);
+            } else if (key == "softwareGpu") {
+                SetBool(key, lit, &out->softwareGpu, w);
             }
             // Rules from later phases (featureMasking, splitUploads, ...) are ignored until implemented.
         }

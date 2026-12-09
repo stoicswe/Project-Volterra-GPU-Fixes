@@ -105,6 +105,23 @@ void AfterDevice(HRESULT hr, const char* fn, D3D_DRIVER_TYPE type, UINT flags, I
         gw::Log("device-removed watch skipped; the game is unaffected");
 }
 
+// softwareGpu rule: a hardware device request gets a WARP device instead, so
+// the game draws on the CPU and never touches the Qualcomm driver. For games
+// that take the whole PC down on every GPU path (PEAK, Dec 2026). Much slower;
+// only light games stay playable. D3D11 video decoding isn't available on
+// WARP, so that flag is dropped rather than failing the device.
+bool UseSoftware(IDXGIAdapter*& adapter, D3D_DRIVER_TYPE& type, HMODULE& software, UINT& flags, const char* fn) {
+    if (!gw::GetConfig().softwareGpu || (type != D3D_DRIVER_TYPE_HARDWARE && type != D3D_DRIVER_TYPE_UNKNOWN))
+        return false;
+    gw::Log("softwareGpu: %s(driverType=%d, flags=0x%X) gets Windows' software renderer (WARP) instead of the "
+            "graphics chip", fn, type, flags);
+    adapter = nullptr;
+    type = D3D_DRIVER_TYPE_WARP;
+    software = nullptr;
+    flags &= ~static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+    return true;
+}
+
 // d3d11On12 rule: a hardware D3D11 device is created as D3D11On12 on top of a
 // D3D12 device and direct queue, so the game's D3D11 work runs on the D3D12
 // driver instead of the D3D11 one (a different, often better maintained code
@@ -200,6 +217,7 @@ HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE ty
     using PFN = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
                                  UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDevice");
+    UseSoftware(adapter, type, software, flags, "D3D11CreateDevice");
     if (Refuse(type, "D3D11CreateDevice")) {
         if (device) *device = nullptr;
         if (context) *context = nullptr;
@@ -228,6 +246,7 @@ HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(
                                  UINT, UINT, const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
     static auto real = Real<PFN>("D3D11CreateDeviceAndSwapChain");
+    UseSoftware(adapter, type, software, flags, "D3D11CreateDeviceAndSwapChain");
     if (Refuse(type, "D3D11CreateDeviceAndSwapChain")) {
         if (device) *device = nullptr;
         if (context) *context = nullptr;

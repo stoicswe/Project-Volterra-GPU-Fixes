@@ -391,6 +391,16 @@ TEST(d3d11on12_rule_is_read) {
     CHECK(w.empty());
 }
 
+TEST(software_gpu_rule) {
+    Config c;
+    std::vector<std::string> w;
+    ParseConfig(R"({"level": 5})", &c, &w);
+    CHECK(!c.softwareGpu);
+    ParseConfig(R"({"rules": {"softwareGpu": true}})", &c, &w);
+    CHECK(c.softwareGpu);
+    CHECK(w.empty());
+}
+
 TEST(d3d12_device_rules_bad_values_warn) {
     Config c;
     std::vector<std::string> w;

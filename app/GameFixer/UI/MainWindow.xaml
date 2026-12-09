@@ -81,6 +81,12 @@
                                                     <ui:SymbolIcon Symbol="ArrowCircleUp24" />
                                                 </ui:Button.Icon>
                                             </ui:Button>
+                                            <ui:Button Content="Try a gentler fix" Click="OnGentlerClick" Margin="0,8,0,0"
+                                                       HorizontalAlignment="Right" Visibility="{Binding GentlerVisibility}">
+                                                <ui:Button.Icon>
+                                                    <ui:SymbolIcon Symbol="ArrowCircleDown24" />
+                                                </ui:Button.Icon>
+                                            </ui:Button>
                                         </StackPanel>
                                     </Grid>
                                 </ui:Card>
